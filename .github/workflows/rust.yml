@@ -302,7 +302,7 @@ jobs:
         run: |
           set -euo pipefail
           wasm-pack build crates/thar-wasm --profile wasm --target nodejs \
-            --out-dir pkg-baseline --locked --no-opt
+            --out-dir pkg-baseline --no-opt --locked
           baseline="crates/thar-wasm/pkg-baseline/thar_wasm_bg.wasm"
           package="crates/thar-wasm/pkg/thar_wasm_bg.wasm"
           plain="/tmp/thar-wasm-plain.wasm"
