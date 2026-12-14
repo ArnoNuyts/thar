@@ -40,6 +40,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::KeyEvent;
+use ratatui::layout::Rect;
 use thar_core::{
     Priority, Recurrence, Todo, TodoDate, TodoId, TodoInputError, js_trim, validate_default_batch,
 };
@@ -66,9 +67,9 @@ pub const PASTE_CONFIRM_THRESHOLD: usize = 10;
 /// Backoff before retrying a failed save.
 pub const SAVE_RETRY: Duration = Duration::from_secs(1);
 
-/// Toast shown when a mutation is applied in memory but not saved because the
-/// last reload failed.
-pub const NOT_SAVED_MESSAGE: &str = "Not saved: reload failed";
+/// Toast shown when a mutation is applied in memory while saving is blocked
+/// after a failed reload.
+pub const NOT_SAVED_MESSAGE: &str = "Not saved: read-only";
 
 /// How long a toast stays visible, matching `ToasterProvider`.
 pub const TOAST_DURATION: Duration = Duration::from_millis(2_000);
@@ -90,7 +91,7 @@ impl Toast {
     }
 }
 
-/// A pointer cell in 1-based terminal coordinates, matching [`MouseInput`].
+/// A pointer cell in 0-based screen coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pointer {
     x: u16,
@@ -269,8 +270,13 @@ pub enum Effect {
     /// Append these completed todos to `done.txt`, then remove them from the
     /// list on success.
     Archive(Vec<Todo>),
-    /// Copy this exact text to the clipboard.
-    Copy(String),
+    /// Copy this exact text to the clipboard, with the number of copied todos.
+    Copy {
+        /// Exact text to copy.
+        text: String,
+        /// Number of copied todos.
+        count: usize,
+    },
     /// Read the clipboard and add its lines as todos.
     Paste,
 }
@@ -397,15 +403,12 @@ impl App {
         self.height
     }
 
-    /// Record the pointer cell.
+    /// Record the pointer at a 0-based screen cell.
     ///
     /// Motion and left clicks call this; a wheel event leaves the pointer
     /// alone because scrolling does not move the mouse.
-    pub(crate) fn set_pointer(&mut self, mouse: MouseInput) {
-        self.pointer = Some(Pointer {
-            x: mouse.x,
-            y: mouse.y,
-        });
+    pub(crate) fn set_pointer(&mut self, x: u16, y: u16) {
+        self.pointer = Some(Pointer { x, y });
     }
 
     /// Index of the action-bar item under the pointer, if any.
@@ -438,11 +441,6 @@ impl App {
     #[must_use]
     pub fn load_error(&self) -> Option<&str> {
         self.load_error.as_deref()
-    }
-
-    /// Replace the bounded read error.
-    pub fn set_load_error(&mut self, error: Option<String>) {
-        self.load_error = error;
     }
 
     /// True when the process should exit.
@@ -1248,7 +1246,6 @@ impl App {
             self.modals.open(modal::registry::confirm(
                 ConfirmRequest::paste(lines),
                 self.width,
-                self.height,
             ));
             return;
         }
@@ -1365,7 +1362,12 @@ impl App {
         let Some(modal) = self.modals.top_mut() else {
             return false;
         };
-        let outcome = modal.handle_mouse(mouse);
+        let rect = modal::geometry::resolve(
+            Rect::new(0, 0, self.width, self.height),
+            modal.width(),
+            modal.body_rows(),
+        );
+        let outcome = modal.handle_mouse(rect, mouse);
         self.apply_outcome(outcome, now);
         true
     }
@@ -1473,11 +1475,12 @@ impl App {
                 self.modals.close();
             }
             Action::Copy { ids } => {
+                let count = ids.len();
                 let text = self.copy_text(&ids);
                 if text.is_empty() {
                     self.push_toast_at("Nothing to copy", now);
                 } else {
-                    self.effects.push(Effect::Copy(text));
+                    self.effects.push(Effect::Copy { text, count });
                 }
                 self.modals.close();
             }
@@ -1514,7 +1517,7 @@ impl App {
             }
             Action::Confirm(request) => {
                 self.modals
-                    .open(modal::registry::confirm(request, self.width, self.height));
+                    .open(modal::registry::confirm(request, self.width));
             }
         }
     }
@@ -1526,21 +1529,16 @@ mod tests {
     use crate::modal::{Action, Modal};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::time::{Duration, Instant};
-    use thar_core::{Priority, Todo, TodoDate, TodoId};
+    use thar_core::{Priority, TodoDate, TodoId};
 
     fn now() -> Instant {
         Instant::now()
     }
 
     fn app(lines: &[&str]) -> App {
-        let todos = lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-            .collect();
         App::new(
             "todo.txt",
-            todos,
+            thar_core::todos_from_lines(lines),
             "2026-11-15".parse::<TodoDate>().expect("valid date"),
         )
     }
@@ -2061,7 +2059,7 @@ mod tests {
         // The file returns with the bytes this session already accepted. The
         // recovery path re-parses the baseline instead of trusting the edited
         // in-memory list.
-        let baseline = vec![Todo::parse_line("a", TodoId::new(0))];
+        let baseline = thar_core::todos_from_lines(&["a"]);
         app.reloaded(baseline);
 
         assert!(app.load_error().is_none());

@@ -189,12 +189,12 @@ jobs:
           key: pty-${{ matrix.os }}
 
       - name: PTY integration tests
-        # portable-pty + vt100 are dev-dependencies only. The target is empty
-        # on non-Unix hosts, so this never runs a PTY test on Windows.
+        # portable-pty + vt100 are dev-dependencies only. The Unix target is
+        # empty on Windows; `conpty` covers Windows separately.
         run: cargo test --locked -p thar-cli --test pty
 
-  # portable-pty is Unix-focused, so Windows runs the workspace unit tests
-  # instead of the Unix-only PTY integration suite. Those tests execute the
+  # The Unix PTY suite is `#![cfg(unix)]`; Windows runs its ConPTY suite
+  # (`tests/conpty.rs`) plus the workspace unit tests. Those tests execute the
   # Windows-only runtime paths (`#[cfg(windows)]` and
   # `#[cfg(any(windows, test))]`: paste burst, clipboard and lone-surrogate
   # argument parsing), so they check behaviour rather than just compilation. The
@@ -219,6 +219,9 @@ jobs:
 
       - name: Check every target
         run: cargo check --locked -p thar-cli --all-targets
+
+      - name: ConPTY integration tests
+        run: cargo test --locked -p thar-cli --test conpty
 
       - name: Unit tests
         run: cargo test --locked --workspace --lib
@@ -293,6 +296,77 @@ jobs:
             exit 1
           fi
 
+      # Log the size with and without the custom wasm-opt profile flags so the
+      # effect of the metadata table is visible in the job output and artifact.
+      - name: Compare WASM size with and without profile flags
+        run: |
+          set -euo pipefail
+          wasm-pack build crates/thar-wasm --profile wasm --target nodejs \
+            --out-dir pkg-baseline --no-opt --locked
+          baseline="crates/thar-wasm/pkg-baseline/thar_wasm_bg.wasm"
+          package="crates/thar-wasm/pkg/thar_wasm_bg.wasm"
+          plain="/tmp/thar-wasm-plain.wasm"
+          flagged="/tmp/thar-wasm-profile-flags.wasm"
+
+          mapfile -t profile_flags < <(
+            sed -n '/^\[package\.metadata\.wasm-pack\.profile\.custom\]/,/^\[/p' \
+              crates/thar-wasm/Cargo.toml |
+              sed -n 's/^[[:space:]]*"\([^"]*\)".*/\1/p'
+          )
+          if [ "${#profile_flags[@]}" -eq 0 ]; then
+            echo "::error::no wasm-opt flags found in crates/thar-wasm/Cargo.toml"
+            exit 1
+          fi
+
+          wasm-opt "${profile_flags[@]}" "$baseline" -o "$flagged"
+          plain_available=no
+          if wasm-opt -O "$baseline" -o "$plain" 2>/dev/null; then
+            plain_available=yes
+          fi
+
+          measure() {
+            local label="$1" file="$2"
+            local raw gzip
+            raw="$(stat -c%s "$file")"
+            gzip="$(gzip -9 -c "$file" | wc -c)"
+            printf '%s raw=%s gzip=%s\n' "$label" "$raw" "$gzip"
+          }
+          {
+            measure wasm_bindgen_no_opt "$baseline"
+            if [ "$plain_available" = yes ]; then
+              measure wasm_opt_default "$plain"
+            else
+              echo "wasm_opt_default=unavailable_without_profile_flags"
+            fi
+            measure wasm_opt_profile_flags "$flagged"
+            measure wasm_pack_package "$package"
+            flagged_raw="$(stat -c%s "$flagged")"
+            flagged_gzip="$(gzip -9 -c "$flagged" | wc -c)"
+            baseline_raw="$(stat -c%s "$baseline")"
+            baseline_gzip="$(gzip -9 -c "$baseline" | wc -c)"
+            echo "delta_no_opt_raw=$((flagged_raw - baseline_raw))"
+            echo "delta_no_opt_gzip=$((flagged_gzip - baseline_gzip))"
+            if [ "$plain_available" = yes ]; then
+              plain_raw="$(stat -c%s "$plain")"
+              plain_gzip="$(gzip -9 -c "$plain" | wc -c)"
+              echo "delta_default_opt_raw=$((flagged_raw - plain_raw))"
+              echo "delta_default_opt_gzip=$((flagged_gzip - plain_gzip))"
+            fi
+            if cmp -s "$package" "$flagged"; then
+              echo "package_matches_profile_flags=yes"
+            else
+              echo "package_matches_profile_flags=no"
+              echo "::warning::built package differs from a manual wasm-opt run with the custom profile flags"
+            fi
+          } > wasm-size-compare.txt
+          cat wasm-size-compare.txt
+
+          if [ "$flagged_raw" -gt "$(stat -c%s "$baseline")" ]; then
+            echo "::error::wasm-opt with profile flags grew the module"
+            exit 1
+          fi
+          rm -rf crates/thar-wasm/pkg-baseline
+
       - name: Smoke test in Node
         run: |
           node - <<'NODE'
@@ -365,4 +439,5 @@ jobs:
           path: |
             crates/thar-wasm/pkg/**
             wasm-size.txt
+            wasm-size-compare.txt
           retention-days: 14

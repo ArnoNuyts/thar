@@ -26,13 +26,6 @@ pub enum StoreError {
     /// The serialized file violates the read limits (line count, line length,
     /// or a rejected control character).
     Invalid(thar_core::CoreError),
-    /// Writing the whole list would exceed the in-memory todo limit.
-    TooManyTodos {
-        /// The number of todos that would have been written.
-        count: usize,
-        /// The limit.
-        limit: usize,
-    },
 }
 
 impl StoreError {
@@ -48,19 +41,13 @@ impl StoreError {
 impl core::fmt::Display for StoreError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Io { path, error } => {
-                write!(formatter, "{}: {error}", path.display())
-            }
+            Self::Io { path, error } => write!(formatter, "{error} ({})", path.display()),
             Self::ChangedOnDisk { path } => write!(
                 formatter,
                 "{} changed on disk; refusing to overwrite it",
                 path.display()
             ),
             Self::Invalid(error) => write!(formatter, "{error}"),
-            Self::TooManyTodos { count, limit } => write!(
-                formatter,
-                "Too many todos to write ({count}); the limit is {limit}"
-            ),
         }
     }
 }
@@ -73,5 +60,21 @@ impl std::error::Error for StoreError {}
 impl From<thar_core::CoreError> for StoreError {
     fn from(error: thar_core::CoreError) -> Self {
         Self::Invalid(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StoreError;
+    use std::io;
+    use std::path::PathBuf;
+
+    #[test]
+    fn io_error_display_starts_with_the_os_message() {
+        let error = StoreError::Io {
+            path: PathBuf::from("todo.txt"),
+            error: io::Error::new(io::ErrorKind::PermissionDenied, "Access is denied"),
+        };
+        assert_eq!(error.to_string(), "Access is denied (todo.txt)");
     }
 }

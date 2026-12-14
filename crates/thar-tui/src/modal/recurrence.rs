@@ -88,7 +88,6 @@ pub(crate) struct SetRecurrenceModal {
     amount: String,
     edited: bool,
     title: String,
-    terminal: Rect,
 }
 
 impl SetRecurrenceModal {
@@ -113,7 +112,6 @@ impl SetRecurrenceModal {
             amount: "1".to_owned(),
             edited: false,
             title: "Set Recurrence Base".to_owned(),
-            terminal: Rect::new(0, 0, app.width(), app.height()),
         }
     }
 
@@ -184,10 +182,6 @@ impl SetRecurrenceModal {
             value: Some(recurrence),
         }])
     }
-
-    fn rect(&self) -> ModalRect {
-        geometry::resolve(self.terminal, self.width(), self.body_rows())
-    }
 }
 
 impl Modal for SetRecurrenceModal {
@@ -215,11 +209,11 @@ impl Modal for SetRecurrenceModal {
             Step::Base => match key.code {
                 KeyCode::Esc => Outcome::Close,
                 KeyCode::Up => {
-                    self.selected = super::buttons::cycle(self.selected, self.options.len(), false);
+                    self.selected = super::cycle(self.selected, self.options.len(), false);
                     Outcome::Continue
                 }
                 KeyCode::Down => {
-                    self.selected = super::buttons::cycle(self.selected, self.options.len(), true);
+                    self.selected = super::cycle(self.selected, self.options.len(), true);
                     Outcome::Continue
                 }
                 KeyCode::Enter => self.select_base(),
@@ -246,11 +240,10 @@ impl Modal for SetRecurrenceModal {
         }
     }
 
-    fn handle_mouse(&mut self, mouse: MouseInput) -> Outcome {
+    fn handle_mouse(&mut self, rect: ModalRect, mouse: MouseInput) -> Outcome {
         if self.step != Step::Base {
             return Outcome::Continue;
         }
-        let rect = self.rect();
         if !geometry::contains(rect, mouse) {
             return Outcome::Continue;
         }
@@ -346,21 +339,16 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::time::Instant;
-    use thar_core::{Recurrence, Todo, TodoDate, TodoId};
+    use thar_core::{Recurrence, TodoDate, todos_from_lines};
 
     fn recurrence(value: &str) -> Recurrence {
         value.parse::<Recurrence>().expect("valid test recurrence")
     }
 
     fn app(lines: &[&str]) -> App {
-        let todos = lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-            .collect();
         let mut app = App::new(
             "todo.txt",
-            todos,
+            todos_from_lines(lines),
             "2026-11-15".parse::<TodoDate>().expect("valid date"),
         );
         app.resize(80, 24);
@@ -554,38 +542,51 @@ mod tests {
     fn base_rows_hover_and_click_but_the_amount_step_is_keyboard_only() {
         let app = app(&["task"]);
         let mut modal = SetRecurrenceModal::new(&app);
-        let rect = modal.rect();
+        let rect = crate::modal::geometry::resolve(
+            ratatui::layout::Rect::new(0, 0, 80, 24),
+            modal.width(),
+            modal.body_rows(),
+        );
         let x = rect.body.x + 1;
         let y = rect.body.y + 2; // body row 1 -> Weekly
 
         assert!(matches!(
-            modal.handle_mouse(MouseInput {
-                kind: MouseKind::Move,
-                x,
-                y,
-                shift: false
-            }),
+            modal.handle_mouse(
+                rect,
+                MouseInput {
+                    kind: MouseKind::Move,
+                    x,
+                    y,
+                    shift: false
+                }
+            ),
             Outcome::Continue
         ));
         assert_eq!(modal.selected, 1);
         assert!(matches!(
-            modal.handle_mouse(MouseInput {
-                kind: MouseKind::LeftClick,
-                x,
-                y,
-                shift: false
-            }),
+            modal.handle_mouse(
+                rect,
+                MouseInput {
+                    kind: MouseKind::LeftClick,
+                    x,
+                    y,
+                    shift: false
+                }
+            ),
             Outcome::Continue
         ));
         assert_eq!(modal.step, Step::Amount);
 
         assert!(matches!(
-            modal.handle_mouse(MouseInput {
-                kind: MouseKind::LeftClick,
-                x,
-                y,
-                shift: false
-            }),
+            modal.handle_mouse(
+                rect,
+                MouseInput {
+                    kind: MouseKind::LeftClick,
+                    x,
+                    y,
+                    shift: false
+                }
+            ),
             Outcome::Continue
         ));
         assert_eq!(modal.step, Step::Amount);
@@ -600,9 +601,14 @@ mod tests {
         assert_eq!(modal.title(), "Set Recurrence Interval (Weekly)");
         assert_eq!(modal.body_rows(), 2);
         // The rendered chrome names the base.
+        let rect = crate::modal::geometry::resolve(
+            ratatui::layout::Rect::new(0, 0, 80, 24),
+            modal.width(),
+            modal.body_rows(),
+        );
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
         terminal
-            .draw(|frame| modal.render(frame, modal.rect()))
+            .draw(|frame| modal.render(frame, rect))
             .expect("draw succeeds");
         let buffer = terminal.backend().buffer();
         let screen: String = (0..buffer.area.height)

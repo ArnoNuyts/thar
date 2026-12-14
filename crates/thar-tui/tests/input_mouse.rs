@@ -6,22 +6,18 @@
 
 use std::time::{Duration, Instant};
 
-use thar_core::{Todo, TodoDate, TodoId};
+use thar_core::{TodoDate, TodoId, todos_from_lines};
 use thar_tui::input::{
     self, Command, DOUBLE_CLICK_WINDOW, MouseInput, MouseKind, clicked_checkbox, handle_mouse,
+    handle_mouse_event,
 };
 use thar_tui::layout::{self, Layout};
 use thar_tui::{App, ModalId, nav};
 
 fn app_with(lines: &[&str], width: u16, height: u16) -> App {
-    let todos = lines
-        .iter()
-        .enumerate()
-        .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-        .collect();
     let mut app = App::new(
         "todo.txt",
-        todos,
+        todos_from_lines(lines),
         "2026-11-15".parse::<TodoDate>().expect("valid date"),
     );
     app.resize(width, height);
@@ -252,14 +248,16 @@ fn action_bar_clicks_map_to_their_command() {
 #[test]
 fn action_bar_covers_every_layout_segment() {
     // The hit-test must agree with the shared table, including its boundaries.
+    let layout = Layout::new(40, 12, false);
+    let row = layout.action_row();
     for (index, (key, label, command)) in layout::ACTION_ITEMS.iter().enumerate() {
         let start: u16 = layout::ACTION_ITEMS[..index]
             .iter()
             .map(|(key, label, _)| layout::action_item_width(key, label))
             .sum();
         let end = start + layout::action_item_width(key, label) - 1;
-        assert_eq!(layout::action_item_at(start), Some(*command));
-        assert_eq!(layout::action_item_at(end), Some(*command));
+        assert_eq!(layout.action_item_at_cell(start, row), Some(*command));
+        assert_eq!(layout.action_item_at_cell(end, row), Some(*command));
     }
 }
 
@@ -300,24 +298,23 @@ fn mouse_motion_tracks_the_action_bar_hover_without_a_command() {
     let y = app.layout().action_row() + 1;
     let cursor = app.cursor();
 
-    let (last, command) = handle_mouse(&mut app, move_to(1, y), None, Instant::now());
+    let last = handle_mouse_event(&mut app, move_to(1, y), None, Instant::now());
     assert!(last.is_none());
-    assert_eq!(command, None);
     assert_eq!(app.hovered_action_index(app.layout()), Some(0));
     assert_eq!(app.cursor(), cursor);
 
     // Each boundary uses the same window as the click hit-test.
-    handle_mouse(&mut app, move_to(10, y), None, Instant::now());
+    handle_mouse_event(&mut app, move_to(10, y), None, Instant::now());
     assert_eq!(app.hovered_action_index(app.layout()), Some(1));
-    handle_mouse(&mut app, move_to(36, y), None, Instant::now());
+    handle_mouse_event(&mut app, move_to(36, y), None, Instant::now());
     assert_eq!(app.hovered_action_index(app.layout()), Some(4));
 
     // Wheel events scroll without moving the pointer, so the hover stays.
-    handle_mouse(&mut app, wheel(MouseKind::WheelDown), None, Instant::now());
+    handle_mouse_event(&mut app, wheel(MouseKind::WheelDown), None, Instant::now());
     assert_eq!(app.hovered_action_index(app.layout()), Some(4));
 
     // Leaving the action row clears the hover and keeps the list untouched.
-    handle_mouse(&mut app, move_to(1, 1), None, Instant::now());
+    handle_mouse_event(&mut app, move_to(1, 1), None, Instant::now());
     assert_eq!(app.hovered_action_index(app.layout()), None);
     assert_eq!(app.cursor(), cursor);
 }
@@ -327,7 +324,7 @@ fn a_left_click_tracks_the_action_bar_hover() {
     let mut app = two_todos();
     let y = app.layout().action_row() + 1;
 
-    handle_mouse(&mut app, click(10, y, false), None, Instant::now());
+    handle_mouse_event(&mut app, click(10, y, false), None, Instant::now());
     assert_eq!(app.hovered_action_index(app.layout()), Some(1));
 }
 
@@ -335,7 +332,7 @@ fn a_left_click_tracks_the_action_bar_hover() {
 fn an_open_modal_suppresses_the_action_bar_hover() {
     let mut app = two_todos();
     let y = app.layout().action_row() + 1;
-    handle_mouse(&mut app, move_to(36, y), None, Instant::now());
+    handle_mouse_event(&mut app, move_to(36, y), None, Instant::now());
     assert_eq!(app.hovered_action_index(app.layout()), Some(4));
 
     app.open_modal(ModalId::CreateTodo);

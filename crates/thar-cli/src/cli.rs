@@ -299,22 +299,12 @@ mod tests {
     }
 
     #[test]
-    fn removed_write_flags_are_unknown_options() {
-        assert!(parse_cli_args(&args(&["--write"])).is_err());
-        assert!(parse_cli_args(&args(&["--read-only"])).is_err());
-        let error = parse_cli_args(&args(&["--write"])).expect_err("rejected");
-        assert_eq!(error.to_string(), "Unknown option: --write");
-    }
-
-    #[test]
     fn usage_names_the_binary_and_the_write_contract() {
         let usage = format_usage("0.1.0");
         assert!(usage.contains("thar-rs 0.1.0"));
         assert!(usage.contains("--no-update-check"));
         assert!(usage.contains("--no-backup"));
         assert!(usage.contains("saved atomically"));
-        assert!(!usage.contains("--write"));
-        assert!(!usage.contains("read-only"));
     }
 
     #[test]

@@ -5,8 +5,9 @@
 //! the app's control-flow context (search focus, an open suggestion popup,
 //! single vs multi select).
 //!
-//! Mouse coordinates are the ones `thar-cli` produces: 1-based terminal cells,
-//! converted through the shared [`crate::layout::Layout`].
+//! Mouse coordinates are the ones `thar-cli` produces: 1-based terminal cells.
+//! [`handle_mouse_event`] converts them once to the 0-based screen cells that
+//! [`crate::layout::Layout`] uses.
 //!
 //! # Search parity
 //!
@@ -235,14 +236,30 @@ fn search_key(key: KeyEvent) -> Option<Command> {
     }
 }
 
+/// A 0-based screen cell converted from a 1-based [`MouseInput`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ScreenCell {
+    x: u16,
+    y: u16,
+}
+
+impl ScreenCell {
+    fn from_mouse(mouse: MouseInput) -> Self {
+        Self {
+            x: mouse.x.saturating_sub(1),
+            y: mouse.y.saturating_sub(1),
+        }
+    }
+}
+
 /// Remember a pointer position for the action bar's hover feedback.
 ///
 /// Wheel events do not move the pointer, so they keep the previous cell. A
 /// modal owns the pointer while it is open, but tracking still updates the
 /// cell so the bar's hover is correct again once the modal closes.
-fn track_pointer(app: &mut App, mouse: MouseInput) {
+fn track_pointer(app: &mut App, mouse: MouseInput, cell: ScreenCell) {
     if matches!(mouse.kind, MouseKind::Move | MouseKind::LeftClick) {
-        app.set_pointer(mouse);
+        app.set_pointer(cell.x, cell.y);
     }
 }
 
@@ -260,7 +277,16 @@ pub fn handle_mouse(
     last_click: Option<LastClick>,
     now: Instant,
 ) -> (Option<LastClick>, Option<Command>) {
-    track_pointer(app, mouse);
+    handle_mouse_at(app, mouse, ScreenCell::from_mouse(mouse), last_click, now)
+}
+
+fn handle_mouse_at(
+    app: &mut App,
+    mouse: MouseInput,
+    cell: ScreenCell,
+    last_click: Option<LastClick>,
+    now: Instant,
+) -> (Option<LastClick>, Option<Command>) {
     match mouse.kind {
         MouseKind::WheelUp => {
             if app.search().focused() {
@@ -277,7 +303,7 @@ pub fn handle_mouse(
             (last_click, None)
         }
         MouseKind::Move => (last_click, None),
-        MouseKind::LeftClick => left_click(app, mouse, last_click, now),
+        MouseKind::LeftClick => left_click(app, mouse, cell, last_click, now),
     }
 }
 
@@ -285,11 +311,11 @@ pub fn handle_mouse(
 fn left_click(
     app: &mut App,
     mouse: MouseInput,
+    cell: ScreenCell,
     last_click: Option<LastClick>,
     now: Instant,
 ) -> (Option<LastClick>, Option<Command>) {
     let layout = app.layout();
-    let screen_row = mouse.y.saturating_sub(1);
     let record = LastClick {
         todo_id: None,
         x: mouse.x,
@@ -297,9 +323,9 @@ fn left_click(
         at: now,
     };
 
-    if layout.is_action_row(mouse.y) {
+    if layout.is_action_row(cell.y) {
         let command = layout
-            .action_item_at_cell(mouse.x, mouse.y)
+            .action_item_at_cell(cell.x, cell.y)
             .map(|command| match command {
                 // The bar's Menu item follows the same range rule as the keymap.
                 Command::Open(ModalId::TodoMenu) => Command::Open(menu_for(app)),
@@ -308,7 +334,7 @@ fn left_click(
         return (last_click, command);
     }
 
-    let Some(relative) = layout.row_at(screen_row) else {
+    let Some(relative) = layout.row_at(cell.y) else {
         return (Some(record), None);
     };
     let row = app.offset() + relative;
@@ -407,15 +433,12 @@ pub fn handle_mouse_event(
     last_click: Option<LastClick>,
     now: Instant,
 ) -> Option<LastClick> {
-    // A modal owns the pointer, but the bar still needs the latest cell once
-    // the modal closes. Without a modal, `handle_mouse` records it below.
-    if app.modals().is_open() {
-        track_pointer(app, mouse);
-    }
+    let cell = ScreenCell::from_mouse(mouse);
+    track_pointer(app, mouse, cell);
     if app.handle_modal_mouse(mouse, now) {
         return last_click;
     }
-    let (next, command) = handle_mouse(app, mouse, last_click, now);
+    let (next, command) = handle_mouse_at(app, mouse, cell, last_click, now);
     if let Some(command) = command {
         apply(app, command, now);
     }
@@ -528,7 +551,7 @@ mod tests {
     use crate::modal::{ModalId, UpdateModel};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
     use std::time::{Duration, Instant};
-    use thar_core::{Priority, Todo, TodoDate, TodoId};
+    use thar_core::{Priority, TodoDate};
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, modifiers)
@@ -539,14 +562,9 @@ mod tests {
     }
 
     fn app(lines: &[&str]) -> App {
-        let todos = lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-            .collect();
         let mut app = App::new(
             "todo.txt",
-            todos,
+            thar_core::todos_from_lines(lines),
             "2026-11-15".parse::<TodoDate>().expect("valid date"),
         );
         app.resize(40, 10);
@@ -828,7 +846,10 @@ mod tests {
         apply(&mut app, Command::CopySelected, now());
         assert_eq!(
             app.take_effects(),
-            vec![crate::Effect::Copy("two".to_owned())]
+            vec![crate::Effect::Copy {
+                text: "two".to_owned(),
+                count: 1,
+            }]
         );
 
         apply(&mut app, Command::Paste, now());

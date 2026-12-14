@@ -21,7 +21,7 @@ unchanged.
 | Recovery     | `App::reloaded` clears `load_error`, so `App::writable()` is true again and the next mutation saves. When the file returns with the already-accepted bytes, the host re-parses `FileSync::baseline()` and calls `App::reloaded`, so unsaved edits are not reported as saved. |
 | Save refusal | `StoreError::ChangedOnDisk` keeps the target untouched, shows one bounded toast, keeps the list dirty and retries with the app's 1 s backoff; the watcher normally reloads the external file first, which clears the dirty state.                                            |
 | Store        | `FileSync` owns the baseline; `SaveGuard::save(todos, expected)` compares against it and returns the written bytes; `atomic::write_atomic` gained a debug-only `THAR_SAVE_CRASH=before-rename` abort hook.                                                                   |
-| Tests        | `crates/thar-cli/tests/write_safety.rs` (15 `#[test]`s: 14 passing + 1 ignored helper) and `crates/thar-cli/tests/pty/cp7_sync.rs` (5 passing + 1 ignored generator).                                                                                                        |
+| Tests        | `crates/thar-cli/tests/write_safety.rs` (18 `#[test]`s: 17 passing + 1 ignored helper) and `crates/thar-cli/tests/pty/cp7_sync.rs` (5 passing + 1 ignored generator).                                                                                                        |
 | Asset        | `docs/rust-port/assets/cp7-sync.png` from a real 100×30 PTY frame.                                                                                                                                                                                                           |
 
 ## Policy
@@ -92,7 +92,7 @@ a write rejection.
 A failed reload (unreadable file, or bytes that fail validation) sets
 `load_error`, cancels the pending save and toasts the bounded message. The
 action bar shows that error and mutations are applied in memory only, with the
-existing `Not saved: reload failed` toast; archive is blocked for the same
+existing `Not saved: read-only` toast (the TypeScript app's text); archive is blocked for the same
 reason (it writes `done.txt`). A later successful reload clears `load_error` and
 persists the next mutation.
 
@@ -153,7 +153,7 @@ cargo test --locked --workspace --all-features
 ```
 
 Results at this checkpoint: fmt clean, clippy clean, workspace tests green. New coverage:
-`thar-cli` unit 15, `tests/write_safety.rs` 13 tests (12 passed + 1 ignored
+`thar-cli` unit 15, `tests/write_safety.rs` 18 tests (17 passed + 1 ignored
 helper), `tests/pty` 17 passed + 3 ignored generators, plus every pre-existing
 CP6/CP7 suite.
 

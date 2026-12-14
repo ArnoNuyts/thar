@@ -386,21 +386,13 @@ fn render_action_bar(frame: &mut Frame, app: &App, layout: Layout) {
     let mut spans = Vec::new();
     for (index, (key, label, _)) in ACTION_ITEMS.iter().enumerate() {
         let hovered = hovered == Some(index);
-        spans.push(Span::styled(
-            format!(" {key}"),
-            if hovered {
-                theme::HOVER_STYLE
-            } else {
-                Style::default().fg(theme::PRIMARY)
-            },
-        ));
-        // Mirror the button row: the whole clickable segment uses the shared
-        // hover style while the pointer is on it.
-        spans.push(if hovered {
-            Span::styled(format!(" {label}  "), theme::HOVER_STYLE)
+        let (key_style, label_style) = if hovered {
+            (theme::HOVER_STYLE, theme::HOVER_STYLE)
         } else {
-            Span::raw(format!(" {label}  "))
-        });
+            (Style::default().fg(theme::PRIMARY), Style::default())
+        };
+        spans.push(Span::styled(format!(" {key}"), key_style));
+        spans.push(Span::styled(format!(" {label}  "), label_style));
     }
 
     let right_limit = usize::from(layout.width.saturating_sub(action_width).saturating_sub(1));
@@ -463,23 +455,17 @@ fn centred_vertically(area: Rect, lines: usize) -> Rect {
 mod tests {
     use super::{bound, render, text_spans};
     use crate::app::App;
-    use crate::event::{MouseInput, MouseKind};
     use crate::layout::{ACTION_ITEMS, action_item_width};
     use crate::theme;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::style::{Color, Modifier, Style};
-    use thar_core::{Todo, TodoDate, TodoId};
+    use thar_core::TodoDate;
 
     fn app(lines: &[&str]) -> App {
-        let todos = lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-            .collect();
         App::new(
             "todo.txt",
-            todos,
+            thar_core::todos_from_lines(lines),
             "2026-11-15".parse::<TodoDate>().expect("valid date"),
         )
     }
@@ -510,9 +496,6 @@ mod tests {
         assert!(screen.contains("home"));
         assert!(screen.contains("one @home"));
         assert!(screen.contains("Quit"));
-        assert!(!screen.contains("WRITE"));
-        assert!(!screen.contains("READ-ONLY"));
-        assert!(!screen.to_lowercase().contains("read-only"));
     }
 
     #[test]
@@ -520,13 +503,7 @@ mod tests {
         let mut app = app(&["one"]);
         app.resize(40, 12);
         let row = app.layout().action_row();
-        // `set_pointer` takes 1-based terminal cells; the buffer is 0-based.
-        app.set_pointer(MouseInput {
-            kind: MouseKind::Move,
-            x: 1,
-            y: row + 1,
-            shift: false,
-        });
+        app.set_pointer(0, row);
 
         let mut terminal = Terminal::new(TestBackend::new(40, 12)).expect("test terminal");
         terminal
@@ -631,17 +608,13 @@ mod tests {
     }
 
     #[test]
-    fn a_toast_is_right_aligned_without_a_status_badge() {
+    fn a_toast_is_right_aligned() {
         let mut app = app(&["one"]);
         app.resize(100, 10);
         app.push_toast("Hidden todos shown");
         let screen = screen(&app, 100, 10);
         let bar = screen.lines().last().expect("action bar");
         assert!(bar.ends_with("Hidden todos shown"), "{bar:?}");
-        assert!(!bar.contains("WRITE"));
-        assert!(!bar.contains("NOT SAVING"));
-        assert!(!bar.contains("READ-ONLY"));
-        assert!(!bar.to_lowercase().contains("read-only"));
     }
 
     #[test]
@@ -652,7 +625,6 @@ mod tests {
         let screen = screen(&app, 100, 10);
         let bar = screen.lines().last().expect("action bar");
         assert!(bar.contains("todo.txt is unreadable"), "{bar:?}");
-        assert!(!bar.contains("NOT SAVING"));
     }
 
     #[test]
@@ -666,7 +638,7 @@ mod tests {
     fn a_load_error_is_shown_in_the_empty_state() {
         let mut app = app(&[]);
         app.resize(80, 10);
-        app.set_load_error(Some("todo.txt not found".to_owned()));
+        app.reload_failed("todo.txt not found");
         let screen = screen(&app, 80, 10);
         assert!(screen.contains("todo.txt not found"));
         assert!(screen.contains("Fix the todo file to resume saving."));

@@ -2,8 +2,8 @@
 //!
 //! The write path keeps a `<file>.bak` next to the todo file before the first write of a
 //! session. It is created once with mode `0600` and never overwritten, so a
-//! second run cannot replace the original with an already-edited copy. `--no-backup`
-//! (or `THAR_BACKUP=none`) disables it.
+//! second run cannot replace the original with an already-edited copy.
+//! `--no-backup` disables it.
 
 #[cfg(unix)]
 use std::fs;
@@ -17,10 +17,9 @@ use crate::error::StoreError;
 pub const BACKUP_SUFFIX: &str = ".bak";
 
 /// Whether the session keeps a safety copy.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackupPolicy {
     /// Do not create a backup.
-    #[default]
     None,
     /// Create `<file>.bak` before the first write.
     Bak,

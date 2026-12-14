@@ -9,9 +9,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use thar_core::{
-    MAX_TODOS, ReadLimits, Todo, serialize_file, validate_file_bytes, validate_file_content,
-};
+use thar_core::{ReadLimits, Todo, serialize_file, validate_file_bytes, validate_file_content};
 
 use crate::atomic;
 use crate::backup::{self, BackupPolicy};
@@ -46,8 +44,7 @@ impl SaveGuard {
     /// Serialize and atomically replace the file.
     ///
     /// The argument is any `ExactSizeIterator` of `&Todo`, so a caller that
-    /// shares todos through `Rc<Todo>` can save without cloning the values and
-    /// the capacity check does not need a second collection.
+    /// shares todos through `Rc<Todo>` can save without cloning the values.
     ///
     /// `expected` is the accepted baseline owned by the file watcher. A target
     /// that differs from it (including a file deleted after a non-empty
@@ -67,13 +64,6 @@ impl SaveGuard {
         todos: impl ExactSizeIterator<Item = &'a Todo>,
         expected: &[u8],
     ) -> Result<Vec<u8>, StoreError> {
-        if todos.len() > MAX_TODOS {
-            return Err(StoreError::TooManyTodos {
-                count: todos.len(),
-                limit: MAX_TODOS,
-            });
-        }
-
         let text = serialize_file(todos);
         validate_file_content(&text, &self.limits)?;
         validate_file_bytes(text.len() as u64, &self.limits)?;
@@ -104,22 +94,23 @@ impl SaveGuard {
 
 /// Create an empty todo file if it does not exist.
 ///
-/// The Ink app creates a missing file during normal startup; this binary
-/// restores that behaviour for every session.
+/// Creation is exclusive, matching `createEmptyFileExclusively` in
+/// `logic/todo-file-helpers.ts`: an existing file counts as already created,
+/// even when it is read-only.
 ///
 /// # Errors
 ///
 /// Returns a [`StoreError::Io`] when the file cannot be created.
 pub fn ensure_file(path: &Path) -> Result<(), StoreError> {
-    if path.exists() {
-        return Ok(());
-    }
-    fs::OpenOptions::new()
-        .create(true)
-        .append(true)
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
         .open(path)
-        .map(|_| ())
-        .map_err(|error| StoreError::io(path, error))
+    {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(StoreError::io(path, error)),
+    }
 }
 
 #[cfg(test)]
@@ -128,14 +119,10 @@ mod tests {
     use crate::backup::BackupPolicy;
     use crate::error::StoreError;
     use crate::test_support::temp_dir;
-    use thar_core::{CoreError, ReadLimits, Todo, TodoId};
+    use thar_core::{CoreError, ReadLimits, Todo, todos_from_lines};
 
     fn todos(lines: &[&str]) -> Vec<Todo> {
-        lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-            .collect()
+        todos_from_lines(lines)
     }
 
     #[test]
@@ -237,12 +224,52 @@ mod tests {
     }
 
     #[test]
+    fn saves_more_than_the_default_line_limit_when_the_session_limit_allows_it() {
+        let directory = temp_dir("guard-many");
+        let path = directory.join("todo.txt");
+        let lines: Vec<String> = (0..10_001).map(|index| format!("item {index}")).collect();
+        let borrowed: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let todos = todos_from_lines(&borrowed);
+        let limits = ReadLimits {
+            max_read_todos: 20_000,
+            ..ReadLimits::DEFAULT
+        };
+        let mut guard = SaveGuard::new(&path, limits, BackupPolicy::None);
+
+        let written = guard.save(todos.iter(), b"").expect("save");
+        assert_eq!(
+            String::from_utf8(written).expect("utf8").lines().count(),
+            10_001
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path)
+                .expect("read")
+                .lines()
+                .count(),
+            10_001
+        );
+    }
+
+    #[test]
     fn ensure_file_creates_once_and_keeps_content() {
         let directory = temp_dir("guard-ensure");
         let path = directory.join("todo.txt");
         ensure_file(&path).expect("create");
         std::fs::write(&path, b"keep\n").expect("write");
         ensure_file(&path).expect("existing");
+        assert_eq!(std::fs::read(&path).expect("read"), b"keep\n");
+    }
+
+    #[test]
+    fn ensure_file_accepts_an_existing_read_only_file() {
+        let directory = temp_dir("guard-ensure-readonly");
+        let path = directory.join("todo.txt");
+        std::fs::write(&path, b"keep\n").expect("write");
+        let mut permissions = std::fs::metadata(&path).expect("metadata").permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions).expect("make read-only");
+
+        ensure_file(&path).expect("an existing read-only file already exists");
         assert_eq!(std::fs::read(&path).expect("read"), b"keep\n");
     }
 }

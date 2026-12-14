@@ -6,19 +6,14 @@
 //! ids disappeared. Escape clears the filter and blurs; Enter blurs and keeps
 //! it.
 
-use thar_core::{Todo, TodoDate, TodoId};
+use thar_core::{TodoDate, TodoId, todos_from_lines};
 use thar_tui::input::{self, Command};
 use thar_tui::{App, nav};
 
 fn app_with(lines: &[&str]) -> App {
-    let todos = lines
-        .iter()
-        .enumerate()
-        .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-        .collect();
     let mut app = App::new(
         "todo.txt",
-        todos,
+        todos_from_lines(lines),
         "2026-11-15".parse::<TodoDate>().expect("valid date"),
     );
     app.resize(80, 10);

@@ -3,16 +3,16 @@
 //! Every case mirrors `readTodosFromFile` / `validateTodoFileContent` in
 //! `logic/`: the byte limit runs before parsing (and again on the decoded
 //! text), decoding is lossy, CRLF and blank lines follow the same rules, and a
-//! missing path is a note instead of a created file.
+//! missing file is created exclusively and read again.
 
 mod support;
 
 use support::TempDir;
 
-use thar_cli::{LoadError, get_read_limits, load_with_limits, read_limits_from};
+use thar_cli::file::{LoadError, LoadedFile, get_read_limits, load_with_limits, read_limits_from};
 use thar_core::{CoreError, ReadLimits};
 
-fn load_default(path: &std::path::Path) -> Result<thar_cli::LoadedFile, LoadError> {
+fn load_default(path: &std::path::Path) -> Result<LoadedFile, LoadError> {
     load_with_limits(path, &ReadLimits::DEFAULT)
 }
 
@@ -36,7 +36,6 @@ fn parses_a_file_and_preserves_load_order() {
     assert_eq!(loaded.todos[1].text, "three");
     assert_eq!(loaded.todos[0].id.value(), 0);
     assert_eq!(loaded.todos[1].id.value(), 1);
-    assert!(loaded.error.is_none());
 }
 
 #[test]
@@ -58,7 +57,6 @@ fn a_whitespace_only_file_loads_as_zero_todos() {
 
     let loaded = load_default(&path).expect("load");
     assert!(loaded.todos.is_empty());
-    assert!(loaded.error.is_none());
 }
 
 #[test]
@@ -72,15 +70,27 @@ fn invalid_utf8_is_decoded_lossily() {
 }
 
 #[test]
-fn a_missing_file_is_a_note_and_is_not_created() {
+fn a_missing_file_is_created_and_reloaded_as_empty() {
     let dir = TempDir::new("missing");
     let path = dir.join("todo.txt");
 
     let loaded = load_default(&path).expect("load");
     assert!(loaded.todos.is_empty());
-    assert!(loaded.error.is_some());
-    assert!(!path.exists());
-    assert!(dir.entries().is_empty());
+    assert!(loaded.bytes.is_empty());
+    assert!(path.exists());
+    assert_eq!(std::fs::read(&path).expect("read created file"), b"");
+}
+
+#[test]
+fn a_missing_file_that_cannot_be_created_is_a_read_error() {
+    let dir = TempDir::new("missing-parent");
+    let path = dir.join("absent").join("todo.txt");
+
+    match load_default(&path) {
+        Err(LoadError::Io(_)) => {}
+        other => panic!("expected a read error, got {other:?}"),
+    }
+    assert!(!dir.join("absent").exists());
 }
 
 #[test]

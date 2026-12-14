@@ -321,7 +321,7 @@ pub fn visible_range(len: usize, selected: usize, cap: usize) -> (usize, usize) 
 #[cfg(test)]
 mod tests {
     use super::{Suggestions, TagKind, TagSources, match_tag_word_start, tag_prefix};
-    use thar_core::{Todo, TodoId};
+    use thar_core::Todo;
 
     fn sources(projects: &[&str], contexts: &[&str]) -> TagSources {
         TagSources {
@@ -337,11 +337,7 @@ mod tests {
             "two +alpha @home +thar",
             "three @work +beta",
         ];
-        let todos: Vec<Todo> = lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-            .collect();
+        let todos = thar_core::todos_from_lines(&lines);
         let sources = TagSources::collect(&todos);
         assert_eq!(sources.projects, ["alpha", "beta", "thar"]);
         assert_eq!(sources.contexts, ["home", "work"]);

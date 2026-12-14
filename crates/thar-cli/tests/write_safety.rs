@@ -24,12 +24,12 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use thar_cli::file::{load_with_limits, parse_bytes, read_bytes};
+use thar_cli::file::{LoadError, LoadedFile, load_with_limits, parse_bytes, read_bytes};
 use thar_cli::sync::{
     FileSync, MAX_MESSAGE_CHARS, POLL_INTERVAL, RELOAD_DEBOUNCE, ReloadOutcome, SELF_WRITE_WINDOW,
     bounded_message,
 };
-use thar_core::{ReadLimits, Todo, TodoDate, TodoId};
+use thar_core::{ReadLimits, Todo, TodoDate, todos_from_lines};
 use thar_store::{BackupPolicy, SaveGuard, StoreError};
 use thar_tui::{Action, App};
 
@@ -37,11 +37,7 @@ use support::TempDir;
 
 /// A deterministic list of todos, one per line.
 fn todos(lines: &[&str]) -> Vec<Todo> {
-    lines
-        .iter()
-        .enumerate()
-        .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-        .collect()
+    todos_from_lines(lines)
 }
 
 /// An app for the reload tests.
@@ -69,12 +65,12 @@ fn poll_until(sync: &mut FileSync, start: Instant) -> Option<ReloadOutcome> {
 }
 
 /// Construct a watcher whose baseline is the file as it is right now.
-///
-/// Only tests read the file here; production builds the watcher from the load
-/// result with [`FileSync::from_load`], so the load and the first poll share one
-/// observation. A missing file gives `None`, which is the startup state.
 fn watch(path: &Path) -> FileSync {
-    FileSync::new(path, ReadLimits::DEFAULT, std::fs::read(path).ok())
+    FileSync::new(
+        path,
+        ReadLimits::DEFAULT,
+        std::fs::read(path).expect("read baseline"),
+    )
 }
 
 /// Set a file's modification time without changing its bytes.
@@ -227,26 +223,6 @@ fn an_external_edit_reloads_into_the_new_list() {
 }
 
 #[test]
-fn a_file_missing_at_startup_stays_quiet_until_it_appears() {
-    let directory = TempDir::new("write-safety-missing-startup");
-    let path = directory.join("todo.txt");
-    let start = Instant::now();
-    let mut sync = watch(&path);
-
-    // The initial load already reported the missing file; the startup
-    // comparison must not turn that note into an unreadable-file error.
-    assert!(
-        poll_until(&mut sync, start + POLL_INTERVAL).is_none(),
-        "a missing file with an empty baseline is not a reload outcome"
-    );
-
-    // Creating it later is a change, exactly like any other external edit.
-    std::fs::write(&path, b"one\n").expect("create the file");
-    let outcome = poll_until(&mut sync, start + Duration::from_secs(20)).expect("a change");
-    assert!(matches!(outcome, ReloadOutcome::Changed(_)), "{outcome:?}");
-}
-
-#[test]
 fn deleting_an_empty_file_after_startup_is_unreadable() {
     let directory = TempDir::new("write-safety-empty-delete");
     let path = directory.write("todo.txt", b"");
@@ -259,8 +235,7 @@ fn deleting_an_empty_file_after_startup_is_unreadable() {
         Some(ReloadOutcome::Unchanged)
     ));
 
-    // After it has been seen, deleting the (still empty) file is a real
-    // difference, not the "missing at startup" state.
+    // Deleting the (still empty) file is a real difference.
     std::fs::remove_file(&path).expect("delete the file");
     let outcome = poll_until(&mut sync, start + Duration::from_secs(20)).expect("a change");
     assert!(
@@ -319,6 +294,48 @@ fn a_save_does_not_reload_its_own_bytes() {
         ),
         "the written bytes are the baseline, so the echo is a no-op"
     );
+}
+
+#[test]
+fn flush_saves_and_adopts_the_written_bytes() {
+    let directory = TempDir::new("write-safety-flush");
+    let path = directory.write("todo.txt", b"one\n");
+    let start = Instant::now();
+    let mut sync = watch(&path);
+    let mut guard = SaveGuard::new(&path, ReadLimits::DEFAULT, BackupPolicy::None);
+    let mut app = app(&["one"]);
+    app.add_todos(&["mine".to_owned()], start).expect("edit");
+    assert!(app.is_dirty());
+
+    sync.flush(&mut app, &mut guard, start);
+
+    assert!(!app.is_dirty());
+    let written = std::fs::read(&path).expect("read target");
+    let text = String::from_utf8_lossy(&written);
+    assert!(text.starts_with("one\n"), "{text:?}");
+    assert!(text.contains("mine"), "{text:?}");
+    assert_eq!(sync.baseline(), written.as_slice());
+}
+
+#[test]
+fn flush_refuses_an_external_edit_and_keeps_the_app_dirty() {
+    let directory = TempDir::new("write-safety-flush-refused");
+    let path = directory.write("todo.txt", b"one\n");
+    let start = Instant::now();
+    let mut sync = watch(&path);
+    let mut guard = SaveGuard::new(&path, ReadLimits::DEFAULT, BackupPolicy::None);
+    let mut app = app(&["one"]);
+    app.add_todos(&["mine".to_owned()], start).expect("edit");
+    std::fs::write(&path, b"external\n").expect("external edit");
+
+    sync.flush(&mut app, &mut guard, start);
+
+    assert_eq!(std::fs::read(&path).expect("read target"), b"external\n");
+    assert!(app.is_dirty());
+    assert_eq!(sync.baseline(), b"one\n");
+    let toast = app.toast_message(start).expect("save failure toast");
+    assert!(toast.starts_with("Save failed: "), "{toast:?}");
+    assert!(toast.contains("changed on disk"), "{toast:?}");
 }
 
 #[test]
@@ -557,12 +574,10 @@ fn a_file_deleted_between_load_and_watcher_construction_is_unreadable() {
     let limits = ReadLimits::DEFAULT;
 
     // The load sees the file, then it disappears before the watcher exists.
-    // The watcher must derive "was present" from the load result, not from a
-    // second stat that would now say "missing" and suppress the error forever.
-    let loaded = load_with_limits(&path, &limits).expect("load");
+    let LoadedFile { bytes, .. } = load_with_limits(&path, &limits).expect("load");
     std::fs::remove_file(&path).expect("delete");
 
-    let mut sync = FileSync::from_load(&path, &loaded);
+    let mut sync = FileSync::new(&path, limits, bytes);
     let outcome = poll_until(&mut sync, Instant::now());
     assert!(
         matches!(outcome, Some(ReloadOutcome::Unreadable(_))),
@@ -576,14 +591,14 @@ fn a_change_between_load_and_watcher_construction_is_detected() {
     let path = directory.write("todo.txt", b"a\n");
     let limits = ReadLimits::DEFAULT;
 
-    let loaded = load_with_limits(&path, &limits).expect("load");
+    let LoadedFile { todos, bytes, .. } = load_with_limits(&path, &limits).expect("load");
     std::fs::write(&path, b"external\n").expect("external edit");
-    let mut sync = FileSync::from_load(&path, &loaded);
+    let mut sync = FileSync::new(&path, limits, bytes);
 
     let mut guard = SaveGuard::new(&path, limits, BackupPolicy::None);
     assert!(
         matches!(
-            guard.save(loaded.todos.iter(), sync.baseline()),
+            guard.save(todos.iter(), sync.baseline()),
             Err(StoreError::ChangedOnDisk { .. })
         ),
         "the load baseline must refuse the save"
@@ -606,7 +621,7 @@ fn a_missing_file_is_a_reload_error_not_an_empty_list() {
     let directory = TempDir::new("write-safety-missing");
     let path: PathBuf = directory.join("todo.txt");
     let error = read_bytes(&path, &ReadLimits::DEFAULT).expect_err("missing file");
-    assert!(matches!(error, thar_cli::LoadError::Io(_)), "{error:?}");
+    assert!(matches!(error, LoadError::Io(_)), "{error:?}");
 }
 
 #[test]

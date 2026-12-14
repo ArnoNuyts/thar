@@ -162,18 +162,21 @@ as the CP6/CP7-write assets.
 ## Windows paste detection
 
 Windows does not report a bracketed paste as `Event::Paste`: a paste arrives as
-individual key events, so `crates/thar-cli/src/terminal.rs` coalesces a burst of
-queued printable presses into one paste. The rule is deliberately narrow, and
-these are its known limits:
+individual key events, so `crates/thar-cli/src/terminal.rs` briefly drains a
+burst of printable presses and coalesces it into one paste. The rule is
+deliberately narrow, and these are its known limits:
 
 - **A paste of one repeated character stays single keys.** `qqq` or three spaces
   is indistinguishable from auto-repeat, so a burst needs at least three presses
   and at least two distinct keys. Typing `qqq` by hand is unaffected; pasting it
   runs the single-key commands.
-- **`Ctrl+Alt+letter` looks like AltGr.** Windows reports both the same way, so
-  the host clears the pair and types the layout character (which is how `@`,
-  `€`, `{`, `[`, `\`, `|` and `~` type on many layouts). A `Ctrl+Alt` shortcut
-  therefore cannot be told apart from an AltGr character.
+- **`Ctrl+Alt` is treated as AltGr only for punctuation and symbols.** Windows
+  reports both the same way. The host clears the pair when the composed
+  character is non-alphanumeric, so `@`, `€`, `{`, `[`, `\`, `|` and `~` type
+  normally on layouts that need AltGr. `Ctrl+Alt+letter` and `Ctrl+Alt+digit`
+  keep the modifiers, so shortcuts such as `Ctrl+Alt+q` reach the keymap; an
+  AltGr layout that produces an ASCII letter or digit is indistinguishable from
+  that shortcut.
 - **Keys typed during a blocking effect may become a paste.** Copy, paste and
   archive run synchronously on the event loop; the clipboard call spawns
   `powershell.exe` and takes roughly 440 ms. Keys typed during that stall are

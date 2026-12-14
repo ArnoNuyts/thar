@@ -344,17 +344,12 @@ mod tests {
         clear_range, move_context, move_cursor, scroll, select_first, select_last, select_row,
     };
     use crate::app::App;
-    use thar_core::{Todo, TodoDate, TodoId};
+    use thar_core::{TodoDate, TodoId};
 
     fn app(lines: &[&str]) -> App {
-        let todos = lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-            .collect();
         let mut app = App::new(
             "todo.txt",
-            todos,
+            thar_core::todos_from_lines(lines),
             "2026-11-15".parse::<TodoDate>().expect("valid date"),
         );
         app.resize(80, 10);

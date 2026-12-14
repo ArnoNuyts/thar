@@ -89,7 +89,6 @@ pub(crate) struct SetDateModal {
     selected: usize,
     custom: bool,
     calendar: Calendar,
-    terminal: Rect,
 }
 
 impl SetDateModal {
@@ -124,7 +123,6 @@ impl SetDateModal {
             selected: 0,
             custom: false,
             calendar: Calendar::new(initial),
-            terminal: Rect::new(0, 0, app.width(), app.height()),
         }
     }
 
@@ -173,10 +171,6 @@ impl SetDateModal {
             DateKind::Due => Action::SetDue { ids, date },
             DateKind::Threshold => Action::SetThreshold { ids, date },
         }])
-    }
-
-    fn rect(&self) -> ModalRect {
-        geometry::resolve(self.terminal, self.width(), self.body_rows())
     }
 
     fn render_options(&self, frame: &mut Frame, area: Rect) {
@@ -277,11 +271,11 @@ impl Modal for SetDateModal {
         match key.code {
             KeyCode::Esc => Outcome::Close,
             KeyCode::Up => {
-                self.selected = super::buttons::cycle(self.selected, self.options.len(), false);
+                self.selected = super::cycle(self.selected, self.options.len(), false);
                 Outcome::Continue
             }
             KeyCode::Down => {
-                self.selected = super::buttons::cycle(self.selected, self.options.len(), true);
+                self.selected = super::cycle(self.selected, self.options.len(), true);
                 Outcome::Continue
             }
             KeyCode::Enter => self.apply(self.selected),
@@ -289,12 +283,11 @@ impl Modal for SetDateModal {
         }
     }
 
-    fn handle_mouse(&mut self, mouse: MouseInput) -> Outcome {
+    fn handle_mouse(&mut self, rect: ModalRect, mouse: MouseInput) -> Outcome {
         if self.custom {
             // The calendar is keyboard-only, matching the Ink component.
             return Outcome::Continue;
         }
-        let rect = self.rect();
         if !geometry::contains(rect, mouse) {
             return Outcome::Continue;
         }
@@ -343,18 +336,14 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::layout::Rect;
     use std::time::Instant;
-    use thar_core::{Todo, TodoDate, TodoId};
+    use thar_core::{TodoDate, todos_from_lines};
 
     fn app(lines: &[&str]) -> App {
-        let todos = lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-            .collect();
         let mut app = App::new(
             "todo.txt",
-            todos,
+            todos_from_lines(lines),
             "2026-11-15".parse::<TodoDate>().expect("valid date"),
         );
         app.resize(80, 24);
@@ -527,15 +516,19 @@ mod tests {
     fn mouse_hover_moves_and_click_applies_a_relative_row() {
         let app = app(&["task"]);
         let mut modal = SetDateModal::new(&app, DateKind::Due);
-        let rect = modal.rect();
+        let rect = crate::modal::geometry::resolve(
+            Rect::new(0, 0, 80, 24),
+            modal.width(),
+            modal.body_rows(),
+        );
         // Body row 2 is Next Week.
         let x = rect.body.x + 2;
         let y = rect.body.y + 3;
-        let outcome = modal.handle_mouse(mouse(MouseKind::Move, x, y));
+        let outcome = modal.handle_mouse(rect, mouse(MouseKind::Move, x, y));
         assert!(matches!(outcome, Outcome::Continue));
         assert_eq!(modal.selected_label(), "Next Week");
 
-        let outcome = modal.handle_mouse(mouse(MouseKind::LeftClick, x, y));
+        let outcome = modal.handle_mouse(rect, mouse(MouseKind::LeftClick, x, y));
         assert_eq!(
             action_date(&actions(outcome)),
             "2026-11-22".parse::<TodoDate>().ok()
@@ -544,14 +537,14 @@ mod tests {
         // A row past the options is ignored.
         let last = rect.body.y + modal.body_rows() + 1;
         assert!(matches!(
-            modal.handle_mouse(mouse(MouseKind::LeftClick, x, last)),
+            modal.handle_mouse(rect, mouse(MouseKind::LeftClick, x, last)),
             Outcome::Continue
         ));
         // The calendar step ignores the mouse.
         modal.selected = 4;
         modal.handle_key(key(KeyCode::Enter));
         assert!(matches!(
-            modal.handle_mouse(mouse(MouseKind::LeftClick, x, y)),
+            modal.handle_mouse(rect, mouse(MouseKind::LeftClick, x, y)),
             Outcome::Continue
         ));
     }

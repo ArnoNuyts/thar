@@ -9,11 +9,8 @@ use ratatui::style::{Color, Modifier, Style};
 
 /// Build a colour from the same `#RRGGBB` literals `theme/colors.ts` uses.
 const fn rgb(value: u32) -> Color {
-    Color::Rgb(
-        ((value >> 16) & 0xFF) as u8,
-        ((value >> 8) & 0xFF) as u8,
-        (value & 0xFF) as u8,
-    )
+    let [_, r, g, b] = value.to_be_bytes();
+    Color::Rgb(r, g, b)
 }
 
 /// The list background.

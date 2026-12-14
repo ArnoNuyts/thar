@@ -4,19 +4,14 @@
 //! `"None"` header (and any context headers) as rows while asserting that a
 //! cursor or a range only ever lands on todo rows.
 
-use thar_core::{Todo, TodoDate, TodoId};
+use thar_core::{TodoDate, TodoId, todos_from_lines};
 use thar_tui::input::{self, Command};
 use thar_tui::{App, nav};
 
 fn app_with(lines: &[&str], width: u16, height: u16) -> App {
-    let todos = lines
-        .iter()
-        .enumerate()
-        .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-        .collect();
     let mut app = App::new(
         "todo.txt",
-        todos,
+        todos_from_lines(lines),
         "2026-11-15".parse::<TodoDate>().expect("valid date"),
     );
     app.resize(width, height);

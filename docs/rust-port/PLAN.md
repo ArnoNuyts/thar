@@ -786,8 +786,7 @@ workspace; the Ink app, `bin/thar.js` and the npm entry point are untouched.
   dev-dependencies only; 100×30, `TERM=xterm-256color`, polling waits and no
   fixed sleeps):
   - initial screen: todo text, `"None"`/`home`/`work` context headers, the
-    action-bar labels from `layout::ACTION_ITEMS`, no status badge, and no
-    missing-file note for a present file;
+    action-bar labels from `layout::ACTION_ITEMS`, and no status badge;
   - keys: Down/Up, Ctrl+Down/Up across context groups, Home/End, `/` focus,
     a live query, the no-results state, Enter keeping the filter, Escape
     clearing it, `H` showing `[HIDDEN TODOS VISIBLE]` plus the previously
@@ -819,7 +818,7 @@ workspace; the Ink app, `bin/thar.js` and the npm entry point are untouched.
 checkpoint, so no benchmark or performance claim is made here, and the one-week
 navigation dogfood has not happened yet. The view-styling parity pass
 (colours, scrollbar, empty/load-error states) is part of this checkpoint and is
-covered by `crates/thar-tui/tests/golden.rs`. Writes and the 11 modals are CP7;
+covered by `crates/thar-tui/tests/golden.rs`. Writes and the 12 modal screens are CP7;
 distribution and cutover are CP8.
 
 ### CP7 — TUI write path
@@ -829,7 +828,7 @@ distribution and cutover are CP8.
   to disable backups.
 - Save atomically (temp + fsync + rename), byte-compare against the current
   file shape, and refuse to overwrite on an unexpected error state.
-- Port editing, all 11 modals, calendar, suggestions, undo/redo, archive,
+- Port editing, all 12 modal screens, calendar, suggestions, undo/redo, archive,
   clipboard, multi-select.
 - Gate: full data-safety suite, crash/kill tests, one week of dogfood,
   byte-identical files for no-op edits.
@@ -846,7 +845,7 @@ undo/redo commands, while the modal screens arrive in parallel workstreams.
   the toast or the last load/save error is the only status text. The event loop
   flushes a pending save on `q` instead of dropping the last keystroke inside the
   50 ms debounce. When a reload fails, edits stay in memory until a later reload
-  succeeds and a `Not saved: reload failed` toast marks the blocked mutation.
+  succeeds and a `Not saved: read-only` toast marks the blocked mutation.
 - **New crate `thar-store`.** All write-capable APIs live here so the TUI crates
   stay free of filesystem I/O:
   - `atomic::write_atomic` writes a sibling temp file, syncs it, preserves the
@@ -888,7 +887,7 @@ undo/redo commands, while the modal screens arrive in parallel workstreams.
   `docs/rust-port/assets/cp7-write.png` from a real 100x30 PTY.
   `cargo fmt`, `cargo clippy -D warnings`, and
   `cargo test --workspace --all-features` are green.
-- **Deliberately not here.** The eleven modal screens, the calendar, the text
+- **Deliberately not here.** The twelve modal screens, the calendar, the text
   editor and suggestions, the command menus, archive/copy/paste UI, and the
   watcher/reload loop arrive in the parallel CP7 PRs. No performance work was
   done, per the checkpoint instruction.
@@ -1062,8 +1061,8 @@ rollback is to stop shipping `thar-rs`.
 Checkpoint: CP7 (write path).
 
 - Text editing (`ratatui-textarea`), cursor, validation, caps.
-- 11 modals: create, edit, todo menu, multi-select menu, due, threshold,
-  recurrence, priority, add project, add context, update.
+- 12 modals: create, edit, todo menu, multi-select menu, due, threshold,
+  recurrence, priority, add project, add context, update, confirm.
 - Calendar, suggestion overlay/tag sources, multi-select range commands.
 - Toggle/undo/redo/history, archive, clipboard copy/paste, hidden view.
 - Golden UI snapshots with `TestBackend` at fixed sizes.

@@ -94,11 +94,14 @@ impl Snapshot {
     }
 }
 
+/// The master-side writer shared by the test and the ConPTY cursor responder.
+type SharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
+
 /// A `thar-rs` process attached to a PTY of [`COLS`]x[`ROWS`].
 pub struct Session {
     /// Kept alive so the PTY is not closed while the child runs.
     _master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    writer: SharedWriter,
     child: Box<dyn Child + Send + Sync>,
     output: Arc<Mutex<Output>>,
     reader: Option<JoinHandle<()>>,
@@ -181,7 +184,9 @@ impl Session {
         drop(pair.slave);
 
         let mut reader = pair.master.try_clone_reader().expect("clone the reader");
-        let writer = pair.master.take_writer().expect("take the writer");
+        let writer: SharedWriter = Arc::new(Mutex::new(
+            pair.master.take_writer().expect("take the writer"),
+        ));
         let rows = NonZeroU16::new(rows).expect("rows is non-zero");
         let cols = NonZeroU16::new(cols).expect("cols is non-zero");
         let output = Arc::new(Mutex::new(Output {
@@ -190,15 +195,24 @@ impl Session {
         }));
 
         let sink = Arc::clone(&output);
+        #[cfg(windows)]
+        let reply_writer = Arc::clone(&writer);
         let reader_thread = thread::spawn(move || {
             let mut buffer = [0_u8; 8 * 1024];
+            #[cfg(windows)]
+            let mut query_tail = Vec::with_capacity(4);
             loop {
                 match reader.read(&mut buffer) {
                     Ok(0) => break,
                     Ok(count) => {
-                        let mut output = session_lock(&sink);
-                        output.parser.process(&buffer[..count]);
-                        output.raw.extend_from_slice(&buffer[..count]);
+                        let chunk = &buffer[..count];
+                        {
+                            let mut output = session_lock(&sink);
+                            output.parser.process(chunk);
+                            output.raw.extend_from_slice(chunk);
+                        }
+                        #[cfg(windows)]
+                        answer_cursor_query(chunk, &mut query_tail, &reply_writer);
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                     Err(_) => break,
@@ -217,8 +231,9 @@ impl Session {
 
     /// Write bytes to the terminal input, exactly as a terminal would.
     pub fn send(&mut self, bytes: &[u8]) {
-        self.writer.write_all(bytes).expect("write to the PTY");
-        self.writer.flush().expect("flush the PTY");
+        let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        writer.write_all(bytes).expect("write to the PTY");
+        writer.flush().expect("flush the PTY");
     }
 
     /// Parse the current screen once.
@@ -363,6 +378,7 @@ impl Session {
         loop {
             match self.child.try_wait() {
                 Ok(Some(status)) => {
+                    #[cfg(not(windows))]
                     self.join_reader(deadline);
                     return status;
                 }
@@ -378,6 +394,10 @@ impl Session {
     }
 
     /// Wait for the reader thread to hit EOF, so `raw` has every byte.
+    ///
+    /// ConPTY keeps the output pipe open after the child exits, so the Windows
+    /// path returns as soon as the process has exited.
+    #[cfg(not(windows))]
     fn join_reader(&mut self, deadline: Instant) {
         let Some(reader) = self.reader.take() else {
             return;
@@ -427,6 +447,35 @@ fn session_lock(output: &Arc<Mutex<Output>>) -> MutexGuard<'_, Output> {
     // A predicate never panics while a lock is held (snapshots copy what they
     // need), so poisoning can only come from a real bug; recover anyway.
     output.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// ConPTY starts with a cursor-position query (`ESC[6n`) and keeps the screen
+/// blank until the terminal answers it with `ESC[1;1R`.
+#[cfg(windows)]
+fn answer_cursor_query(
+    chunk: &[u8],
+    tail: &mut Vec<u8>,
+    writer: &Arc<Mutex<Box<dyn Write + Send>>>,
+) {
+    let mut queries = 0_u32;
+    for &byte in chunk {
+        tail.push(byte);
+        if tail.len() > 4 {
+            tail.remove(0);
+        }
+        if tail == b"\x1b[6n" {
+            queries += 1;
+            tail.clear();
+        }
+    }
+    if queries == 0 {
+        return;
+    }
+    let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
+    for _ in 0..queries {
+        let _ = writer.write_all(b"\x1b[1;1R");
+    }
+    let _ = writer.flush();
 }
 
 fn snapshot_of(screen: &vt100::Screen) -> Snapshot {

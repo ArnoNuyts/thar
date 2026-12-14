@@ -17,8 +17,6 @@ fn help_exits_zero_and_prints_usage_to_stdout() {
         assert!(text.contains("--no-update-check"), "{flag}: {text}");
         assert!(text.contains("--no-backup"), "{flag}: {text}");
         assert!(text.contains("saved atomically"), "{flag}: {text}");
-        assert!(!text.contains("--write"), "{flag}: {text}");
-        assert!(!text.contains("read-only"), "{flag}: {text}");
         assert!(stderr(&output).is_empty(), "{flag}");
     }
 }
@@ -37,7 +35,7 @@ fn removed_write_flags_are_unknown_options() {
 }
 
 #[test]
-fn no_backup_is_accepted_without_a_write_flag() {
+fn no_backup_is_accepted_with_help() {
     let output = thar()
         .args(["--no-backup", "--help"])
         .output()
