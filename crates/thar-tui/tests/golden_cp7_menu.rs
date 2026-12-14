@@ -13,19 +13,14 @@
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::style::Color;
-use thar_core::{Todo, TodoDate, TodoId};
+use thar_core::{TodoDate, todos_from_lines};
 use thar_tui::modal::geometry;
 use thar_tui::{App, ConfirmRequest, InstallKind, UpdateModel, view};
 
 fn app(lines: &[&str]) -> App {
-    let todos = lines
-        .iter()
-        .enumerate()
-        .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-        .collect();
     App::new(
         "todo.txt",
-        todos,
+        todos_from_lines(lines),
         "2026-11-15".parse::<TodoDate>().expect("valid date"),
     )
 }

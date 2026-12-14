@@ -56,7 +56,6 @@ use crate::display::sanitize_for_display;
 use crate::editor::Editor;
 use crate::event::MouseInput;
 use crate::modal::buttons::Row;
-use crate::modal::geometry;
 use crate::modal::{Action, Modal, ModalId, ModalRect, ModalWidth, Outcome};
 use crate::suggest::{Anchor, Overlay, Suggestions, TagSources};
 use crate::theme;
@@ -92,8 +91,6 @@ pub struct TextModal {
     max_chars: usize,
     existing_count: usize,
     ids: Vec<TodoId>,
-    terminal_width: u16,
-    terminal_height: u16,
 }
 
 impl TextModal {
@@ -145,15 +142,6 @@ impl TextModal {
             self.submit()
         }
     }
-
-    /// The centred modal rectangle for the current terminal size.
-    fn geometry(&self) -> ModalRect {
-        geometry::resolve(
-            Rect::new(0, 0, self.terminal_width, self.terminal_height),
-            self.width(),
-            BASE_ROWS,
-        )
-    }
 }
 impl Modal for TextModal {
     fn id(&self) -> ModalId {
@@ -177,11 +165,6 @@ impl Modal for TextModal {
 
     fn body_rows(&self) -> u16 {
         BASE_ROWS
-    }
-
-    fn resize(&mut self, width: u16, height: u16) {
-        self.terminal_width = width;
-        self.terminal_height = height;
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> Outcome {
@@ -244,7 +227,7 @@ impl Modal for TextModal {
         Outcome::Continue
     }
 
-    fn handle_mouse(&mut self, mouse: MouseInput) -> Outcome {
+    fn handle_mouse(&mut self, rect: ModalRect, mouse: MouseInput) -> Outcome {
         // The suggestion popup is painted over the button row, so a click that
         // lands on the overlay must not reach Save/Cancel underneath it. Drop
         // any stale hover so the guard does not keep painting a button.
@@ -252,7 +235,6 @@ impl Modal for TextModal {
             self.buttons.hovered = None;
             return Outcome::Continue;
         }
-        let rect = self.geometry();
         self.buttons
             .on_mouse(rect, BUTTON_ROW, BUTTON_LABELS.len(), mouse)
             .map_or(Outcome::Continue, |index| self.activate(index))
@@ -514,8 +496,6 @@ pub fn create(app: &App) -> Box<dyn Modal> {
         max_chars: MAX_TODO_CHARS,
         existing_count: app.todos().len(),
         ids: Vec::new(),
-        terminal_width: app.width(),
-        terminal_height: app.height(),
     })
 }
 
@@ -540,8 +520,6 @@ pub fn edit(app: &App) -> Box<dyn Modal> {
         max_chars,
         existing_count: app.todos().len(),
         ids,
-        terminal_width: app.width(),
-        terminal_height: app.height(),
     })
 }
 
@@ -556,7 +534,7 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::layout::Rect;
-    use thar_core::{Todo, TodoDate, TodoId};
+    use thar_core::{TodoDate, todos_from_lines};
 
     const NONE: KeyModifiers = KeyModifiers::NONE;
 
@@ -574,14 +552,9 @@ mod tests {
     }
 
     fn app(lines: &[&str]) -> App {
-        let todos = lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-            .collect();
         App::new(
             "todo.txt",
-            todos,
+            todos_from_lines(lines),
             "2026-11-15".parse::<TodoDate>().expect("valid date"),
         )
     }
@@ -760,13 +733,13 @@ mod tests {
     fn hovering_a_button_highlights_it_with_the_shared_row() {
         let app = app(&["one"]);
         let mut modal = super::create(&app);
+        let (terminal, rect) = screen(&*modal);
         let (x, y) = button_cell(&*modal, 1);
         assert!(matches!(
-            modal.handle_mouse(mouse(MouseKind::Move, x, y)),
+            modal.handle_mouse(rect, mouse(MouseKind::Move, x, y)),
             Outcome::Continue
         ));
 
-        let (terminal, rect) = screen(&*modal);
         let mut backend = Terminal::new(TestBackend::new(terminal.width, terminal.height))
             .expect("test terminal");
         backend
@@ -793,16 +766,18 @@ mod tests {
         let app = app(&["one"]);
         let mut modal = super::create(&app);
         type_text(&mut *modal, "buy milk");
+        let (_, rect) = screen(&*modal);
         let (x, y) = button_cell(&*modal, 0);
         assert_eq!(
-            actions(modal.handle_mouse(mouse(MouseKind::LeftClick, x, y))),
+            actions(modal.handle_mouse(rect, mouse(MouseKind::LeftClick, x, y))),
             [Action::AddTodos(vec!["buy milk".to_owned()])]
         );
 
         let mut modal = super::create(&app);
+        let (_, rect) = screen(&*modal);
         let (x, y) = button_cell(&*modal, 1);
         assert!(matches!(
-            modal.handle_mouse(mouse(MouseKind::LeftClick, x, y)),
+            modal.handle_mouse(rect, mouse(MouseKind::LeftClick, x, y)),
             Outcome::Close
         ));
     }
@@ -812,11 +787,11 @@ mod tests {
         let app = app(&["one"]);
         let mut modal = super::create(&app);
         type_text(&mut *modal, "buy milk");
-        let (x, _) = button_cell(&*modal, 1);
         let (_, rect) = screen(&*modal);
+        let (x, _) = button_cell(&*modal, 1);
         let input_row = rect.body.y.saturating_add(1);
         assert!(matches!(
-            modal.handle_mouse(mouse(MouseKind::LeftClick, x, input_row)),
+            modal.handle_mouse(rect, mouse(MouseKind::LeftClick, x, input_row)),
             Outcome::Continue
         ));
     }
@@ -840,7 +815,7 @@ mod tests {
             "the click must overlap the button row"
         );
 
-        assert!(matches!(modal.handle_mouse(click), Outcome::Continue));
+        assert!(matches!(modal.handle_mouse(rect, click), Outcome::Continue));
         assert!(overlay_open(&*modal), "the modal must stay open");
 
         // The editor text is unchanged: Escape closes the list and Enter

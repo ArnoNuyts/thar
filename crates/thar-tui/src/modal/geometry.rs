@@ -2,8 +2,7 @@
 //!
 //! The Ink modal is a 50%-wide (or fixed-width) box with three chrome rows
 //! above the body (outer padding, title, body padding) and two below. Mouse
-//! coordinates are 1-based terminal cells, the same convention the base layout
-//! and `input::handle_mouse` use.
+//! coordinates are the 1-based terminal cells of [`MouseInput`].
 //!
 //! The functions here are pure and independent of the active screen, so a
 //! screen's mouse test and the renderer read the same rectangle.

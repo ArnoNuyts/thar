@@ -46,12 +46,11 @@ pub enum OpenError {
 /// absent, and [`OpenError::NeedsRequest`] for [`ModalId::Confirm`].
 pub fn open(app: &App, id: ModalId) -> Result<Box<dyn Modal>, OpenError> {
     let width = app.width();
-    let height = app.height();
     match id {
         ModalId::CreateTodo => Ok(create_edit::create(app)),
         ModalId::EditTodo => Ok(create_edit::edit(app)),
-        ModalId::TodoMenu => Ok(Box::new(Menu::single(app.selected_ids(), width, height))),
-        ModalId::MultiSelectMenu => Ok(Box::new(Menu::multi(app.selected_ids(), width, height))),
+        ModalId::TodoMenu => Ok(Box::new(Menu::single(app.selected_ids()))),
+        ModalId::MultiSelectMenu => Ok(Box::new(Menu::multi(app.selected_ids()))),
         ModalId::SetDueDate => Ok(Box::new(SetDateModal::new(app, DateKind::Due))),
         ModalId::SetThresholdDate => Ok(Box::new(SetDateModal::new(app, DateKind::Threshold))),
         ModalId::SetRecurrence => Ok(Box::new(SetRecurrenceModal::new(app))),
@@ -61,7 +60,7 @@ pub fn open(app: &App, id: ModalId) -> Result<Box<dyn Modal>, OpenError> {
         ModalId::Update => app
             .update_model()
             .cloned()
-            .map(|model| Box::new(UpdateModal::new(model, width, height)) as Box<dyn Modal>)
+            .map(|model| Box::new(UpdateModal::new(model, width)) as Box<dyn Modal>)
             .ok_or(OpenError::Unavailable),
         ModalId::Confirm => Err(OpenError::NeedsRequest),
     }
@@ -69,12 +68,8 @@ pub fn open(app: &App, id: ModalId) -> Result<Box<dyn Modal>, OpenError> {
 
 /// Build a confirmation screen from a request.
 #[must_use]
-pub fn confirm(
-    request: ConfirmRequest,
-    terminal_width: u16,
-    terminal_height: u16,
-) -> Box<dyn Modal> {
-    Box::new(ConfirmModal::new(request, terminal_width, terminal_height))
+pub fn confirm(request: ConfirmRequest, terminal_width: u16) -> Box<dyn Modal> {
+    Box::new(ConfirmModal::new(request, terminal_width))
 }
 
 #[cfg(test)]
@@ -82,17 +77,12 @@ mod tests {
     use super::{OpenError, open};
     use crate::app::App;
     use crate::modal::ModalId;
-    use thar_core::{Todo, TodoDate, TodoId};
+    use thar_core::{TodoDate, todos_from_lines};
 
     fn app(lines: &[&str]) -> App {
-        let todos = lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-            .collect();
         App::new(
             "todo.txt",
-            todos,
+            todos_from_lines(lines),
             "2026-11-15".parse::<TodoDate>().expect("valid date"),
         )
     }

@@ -34,7 +34,6 @@ pub(crate) struct SetPriorityModal {
     ids: Vec<TodoId>,
     options: Vec<Option<Priority>>,
     selected: usize,
-    terminal: Rect,
 }
 
 impl SetPriorityModal {
@@ -53,7 +52,6 @@ impl SetPriorityModal {
             ids,
             options,
             selected: 0,
-            terminal: Rect::new(0, 0, app.width(), app.height()),
         }
     }
 
@@ -70,20 +68,6 @@ impl SetPriorityModal {
         )
     }
 
-    fn select_previous(&mut self) {
-        let len = self.options.len();
-        if len > 0 {
-            self.selected = (self.selected + len - 1) % len;
-        }
-    }
-
-    fn select_next(&mut self) {
-        let len = self.options.len();
-        if len > 0 {
-            self.selected = (self.selected + 1) % len;
-        }
-    }
-
     fn apply(&mut self, index: usize) -> Outcome {
         if index >= self.options.len() {
             return Outcome::Continue;
@@ -92,10 +76,6 @@ impl SetPriorityModal {
         let priority = self.value(index);
         let ids = self.ids.clone();
         Outcome::Actions(vec![Action::SetPriority { ids, priority }])
-    }
-
-    fn rect(&self) -> ModalRect {
-        geometry::resolve(self.terminal, self.width(), self.body_rows())
     }
 }
 
@@ -120,11 +100,11 @@ impl Modal for SetPriorityModal {
         match key.code {
             KeyCode::Esc => Outcome::Close,
             KeyCode::Up => {
-                self.select_previous();
+                self.selected = super::cycle(self.selected, self.options.len(), false);
                 Outcome::Continue
             }
             KeyCode::Down => {
-                self.select_next();
+                self.selected = super::cycle(self.selected, self.options.len(), true);
                 Outcome::Continue
             }
             KeyCode::Enter => self.apply(self.selected),
@@ -132,8 +112,7 @@ impl Modal for SetPriorityModal {
         }
     }
 
-    fn handle_mouse(&mut self, mouse: MouseInput) -> Outcome {
-        let rect = self.rect();
+    fn handle_mouse(&mut self, rect: ModalRect, mouse: MouseInput) -> Outcome {
         if !geometry::contains(rect, mouse) {
             return Outcome::Continue;
         }
@@ -204,17 +183,12 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use thar_core::{Priority, Todo, TodoDate, TodoId};
+    use thar_core::{Priority, TodoDate, todos_from_lines};
 
     fn app(lines: &[&str]) -> App {
-        let todos = lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-            .collect();
         let mut app = App::new(
             "todo.txt",
-            todos,
+            todos_from_lines(lines),
             "2026-11-15".parse::<TodoDate>().expect("valid date"),
         );
         app.resize(80, 24);
@@ -317,26 +291,36 @@ mod tests {
         let app = app(&["task"]);
         let ids = vec![app.todos()[0].id];
         let mut modal = SetPriorityModal::new(&app);
-        let rect = modal.rect();
+        let rect = crate::modal::geometry::resolve(
+            ratatui::layout::Rect::new(0, 0, 80, 24),
+            modal.width(),
+            modal.body_rows(),
+        );
         let x = rect.body.x + 1;
         let y = rect.body.y + 3; // body row 2 -> C
         assert!(matches!(
-            modal.handle_mouse(MouseInput {
-                kind: MouseKind::Move,
-                x,
-                y,
-                shift: false
-            }),
+            modal.handle_mouse(
+                rect,
+                MouseInput {
+                    kind: MouseKind::Move,
+                    x,
+                    y,
+                    shift: false
+                }
+            ),
             Outcome::Continue
         ));
         assert_eq!(modal.selected, 2);
         assert_eq!(
-            actions(modal.handle_mouse(MouseInput {
-                kind: MouseKind::LeftClick,
-                x,
-                y,
-                shift: false
-            })),
+            actions(modal.handle_mouse(
+                rect,
+                MouseInput {
+                    kind: MouseKind::LeftClick,
+                    x,
+                    y,
+                    shift: false
+                }
+            )),
             vec![Action::SetPriority {
                 ids,
                 priority: Some(Priority::new('C').unwrap())

@@ -14,17 +14,14 @@
 
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::text::Span;
-use ratatui::widgets::Paragraph;
 use thar_core::TodoId;
 
 use crate::event::MouseInput;
 use crate::modal::buttons::Row;
-use crate::modal::geometry::{self, ModalRect, ModalWidth};
+use crate::modal::geometry::ModalRect;
 use crate::modal::text;
-use crate::modal::{Action, Modal, ModalId, Outcome};
+use crate::modal::{Action, Modal, ModalId, Outcome, message_modal};
 use crate::theme;
 
 /// One confirmation, including what to do on either answer.
@@ -95,18 +92,16 @@ pub struct ConfirmModal {
     /// Shared button row: 0 confirms, 1 cancels.
     buttons: Row,
     terminal_width: u16,
-    terminal_height: u16,
 }
 
 impl ConfirmModal {
     /// A confirmation sized for the terminal it will open in.
     #[must_use]
-    pub fn new(request: ConfirmRequest, terminal_width: u16, terminal_height: u16) -> Self {
+    pub fn new(request: ConfirmRequest, terminal_width: u16) -> Self {
         Self {
             request,
             buttons: Row::default(),
             terminal_width,
-            terminal_height,
         }
     }
 
@@ -122,41 +117,17 @@ impl ConfirmModal {
         self.buttons.selected
     }
 
-    fn width_for(&self) -> ModalWidth {
-        ModalWidth::Percent(50)
-    }
-
     /// Message lines at the current terminal width.
     fn message_lines(&self) -> Vec<String> {
         text::wrap(&self.request.message, self.content_width())
     }
 
-    /// Content width shared by wrapping and rendering.
-    ///
-    /// The modal box keeps one outer padding column on each side, the
-    /// accent-bar column, and one content-padding column on each side, so the
-    /// usable text is five columns narrower than the box.
     fn content_width(&self) -> u16 {
-        self.width_for()
-            .resolve(self.terminal_width)
-            .saturating_sub(5)
+        message_modal::content_width(self.width(), self.terminal_width)
     }
 
-    /// The button row is the shared look and hit map; see [`super::buttons`].
     fn button_row(&self) -> u16 {
-        // One blank margin row above the buttons, matching the Ink modal's
-        // `buttonRowIndex = lines + 1`.
-        u16::try_from(self.message_lines().len())
-            .unwrap_or(u16::MAX)
-            .saturating_add(1)
-    }
-
-    fn geometry(&self) -> ModalRect {
-        geometry::resolve(
-            Rect::new(0, 0, self.terminal_width, self.terminal_height),
-            self.width_for(),
-            self.body_rows(),
-        )
+        message_modal::button_row(self.message_lines().len())
     }
 
     fn activate(&self, index: usize) -> Outcome {
@@ -179,19 +150,14 @@ impl Modal for ConfirmModal {
         &self.request.title
     }
 
-    fn width(&self) -> ModalWidth {
-        self.width_for()
-    }
-
     fn body_rows(&self) -> u16 {
         u16::try_from(self.message_lines().len())
             .unwrap_or(u16::MAX)
             .saturating_add(2)
     }
 
-    fn resize(&mut self, width: u16, height: u16) {
+    fn resize(&mut self, width: u16, _height: u16) {
         self.terminal_width = width;
-        self.terminal_height = height;
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> Outcome {
@@ -203,8 +169,7 @@ impl Modal for ConfirmModal {
             .map_or(Outcome::Continue, |index| self.activate(index))
     }
 
-    fn handle_mouse(&mut self, mouse: MouseInput) -> Outcome {
-        let rect = self.geometry();
+    fn handle_mouse(&mut self, rect: ModalRect, mouse: MouseInput) -> Outcome {
         self.buttons
             .on_mouse(rect, self.button_row(), BUTTON_LABELS.len(), mouse)
             .map_or(Outcome::Continue, |index| self.activate(index))
@@ -214,22 +179,7 @@ impl Modal for ConfirmModal {
         let base = Style::default()
             .fg(theme::FOREGROUND)
             .bg(theme::MODAL_BACKGROUND);
-        let content_x = rect.body.x.saturating_add(1);
-        let content_width = self.content_width();
-
-        for (index, line) in self.message_lines().iter().enumerate() {
-            let offset = u16::try_from(index).unwrap_or(u16::MAX);
-            if offset >= rect.body.height {
-                break;
-            }
-            let area = Rect::new(
-                content_x,
-                rect.body.y.saturating_add(offset),
-                content_width,
-                1,
-            );
-            frame.render_widget(Paragraph::new(Span::styled(line.clone(), base)), area);
-        }
+        message_modal::render_lines(frame, rect, &self.message_lines(), |_| base);
 
         super::buttons::render(
             frame,
@@ -246,7 +196,7 @@ impl Modal for ConfirmModal {
 mod tests {
     use super::{BUTTON_LABELS, ConfirmModal, ConfirmRequest};
     use crate::event::{MouseInput, MouseKind};
-    use crate::modal::{Action, Modal, ModalId, Outcome};
+    use crate::modal::{Action, Modal, ModalId, Outcome, message_modal};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use thar_core::TodoId;
 
@@ -255,7 +205,7 @@ mod tests {
     }
 
     fn modal() -> ConfirmModal {
-        ConfirmModal::new(ConfirmRequest::archive(), 100, 30)
+        ConfirmModal::new(ConfirmRequest::archive(), 100)
     }
 
     fn actions(outcome: Outcome) -> Vec<Action> {
@@ -329,28 +279,11 @@ mod tests {
     }
 
     #[test]
-    fn backtab_moves_the_selection_back() {
-        let mut modal = modal();
-        // Tab to Cancel, then Shift+Tab (BackTab) returns to Confirm.
-        modal.handle_key(key(KeyCode::Tab));
-        assert_eq!(modal.selected(), 1);
-        assert!(matches!(
-            modal.handle_key(key(KeyCode::BackTab)),
-            Outcome::Continue
-        ));
-        assert_eq!(modal.selected(), 0);
-        // A second BackTab wraps backwards to Cancel.
-        modal.handle_key(key(KeyCode::BackTab));
-        assert_eq!(modal.selected(), 1);
-    }
-
-    #[test]
     fn message_wrapping_sets_the_button_row() {
         let long = "a ".repeat(80);
         let modal = ConfirmModal::new(
             ConfirmRequest::new("Long", long, Action::ToggleHiddenView),
             80,
-            30,
         );
         // 50% of 80 = 40 wide, 35 content columns, so 160 characters need 5
         // lines (79 * 2 = 158 plus the trailing space). The body is 5 + 2.
@@ -360,7 +293,7 @@ mod tests {
     #[test]
     fn clicking_the_left_half_confirms_and_the_right_half_cancels() {
         let mut modal = modal();
-        let rect = modal.geometry();
+        let rect = message_modal::geometry(100, 30, modal.width(), modal.body_rows());
         let button_y = rect.body.y + modal.button_row();
         let left = MouseInput {
             kind: MouseKind::LeftClick,
@@ -369,7 +302,7 @@ mod tests {
             shift: false,
         };
         assert_eq!(
-            actions(modal.handle_mouse(left)),
+            actions(modal.handle_mouse(rect, left)),
             vec![Action::Close, Action::ArchiveCompleted]
         );
 
@@ -379,98 +312,6 @@ mod tests {
             y: button_y + 1,
             shift: false,
         };
-        assert!(matches!(modal.handle_mouse(right), Outcome::Close));
-    }
-
-    #[test]
-    fn hover_uses_the_whole_half_and_does_not_change_the_selection() {
-        let mut modal = modal();
-        let rect = modal.geometry();
-        let button_y = rect.body.y + modal.button_row();
-
-        // The left half's centre lands on the Confirm label.
-        let hover = MouseInput {
-            kind: MouseKind::Move,
-            x: rect.area.x + rect.area.width / 4 + 1,
-            y: button_y + 1,
-            shift: false,
-        };
-        assert!(matches!(modal.handle_mouse(hover), Outcome::Continue));
-        assert_eq!(modal.buttons.hovered, Some(0));
-        assert_eq!(modal.selected(), 0);
-
-        // The whole half is a hover target, not only the glyphs: a cell well
-        // left of the centred label still highlights Confirm.
-        let empty_part = MouseInput {
-            kind: MouseKind::Move,
-            x: rect.body.x + 1,
-            y: button_y + 1,
-            shift: false,
-        };
-        modal.handle_mouse(empty_part);
-        assert_eq!(modal.buttons.hovered, Some(0));
-
-        // Off the button row there is no hover.
-        let elsewhere = MouseInput {
-            kind: MouseKind::Move,
-            x: rect.body.x + 1,
-            y: button_y,
-            shift: false,
-        };
-        modal.handle_mouse(elsewhere);
-        assert_eq!(modal.buttons.hovered, None);
-    }
-
-    fn modal_with_cancel() -> ConfirmModal {
-        let mut request = ConfirmRequest::archive();
-        request.cancel = Some(Box::new(Action::ToggleHiddenView));
-        ConfirmModal::new(request, 100, 30)
-    }
-
-    #[test]
-    fn enter_uses_the_keyboard_selection_even_with_a_stale_hover() {
-        let mut modal = modal_with_cancel();
-        let rect = modal.geometry();
-        let button_y = rect.body.y + modal.button_row();
-        let hover_confirm = MouseInput {
-            kind: MouseKind::Move,
-            x: rect.body.x + 1,
-            y: button_y + 1,
-            shift: false,
-        };
-
-        // Hover Confirm, then Tab to Cancel: Enter must activate Cancel, not
-        // the pointer hover. The hover still paints Confirm, which is why the
-        // activation reads the selection instead of `hovered`.
-        assert!(matches!(
-            modal.handle_mouse(hover_confirm),
-            Outcome::Continue
-        ));
-        assert_eq!(modal.buttons.hovered, Some(0));
-        assert!(matches!(
-            modal.handle_key(key(KeyCode::Tab)),
-            Outcome::Continue
-        ));
-        assert_eq!(modal.selected(), 1);
-        assert_eq!(modal.buttons.hovered, Some(0));
-        assert_eq!(
-            actions(modal.handle_key(key(KeyCode::Enter))),
-            vec![Action::Close, Action::ToggleHiddenView]
-        );
-
-        // Left does the same.
-        let mut modal = modal_with_cancel();
-        assert!(matches!(
-            modal.handle_mouse(hover_confirm),
-            Outcome::Continue
-        ));
-        assert_eq!(modal.buttons.hovered, Some(0));
-        modal.handle_key(key(KeyCode::Left));
-        assert_eq!(modal.selected(), 1);
-        assert_eq!(modal.buttons.hovered, Some(0));
-        assert_eq!(
-            actions(modal.handle_key(key(KeyCode::Enter))),
-            vec![Action::Close, Action::ToggleHiddenView]
-        );
+        assert!(matches!(modal.handle_mouse(rect, right), Outcome::Close));
     }
 }

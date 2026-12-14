@@ -1,6 +1,6 @@
 //! The modal host shared by every screen.
 //!
-//! This build has eleven screens over one list. They all obey the same rules: one is
+//! This build has twelve screens over one list. They all obey the same rules: one is
 //! active at a time, it owns the keyboard, Escape closes it, and it returns an
 //! [`Action`] instead of touching the todo list itself. Keeping those rules in
 //! one place lets each screen live in its own module and be tested with plain
@@ -23,9 +23,12 @@ pub mod update;
 mod buttons;
 mod create_edit;
 mod date;
+mod message_modal;
 mod priority;
 mod recurrence;
 mod tag;
+
+use std::fmt;
 
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyEvent;
@@ -225,8 +228,8 @@ pub trait Modal {
     fn body_rows(&self) -> u16;
     /// Handle one key press.
     fn handle_key(&mut self, key: KeyEvent) -> Outcome;
-    /// Handle one mouse event.
-    fn handle_mouse(&mut self, _mouse: MouseInput) -> Outcome {
+    /// Handle one mouse event inside `rect`.
+    fn handle_mouse(&mut self, _rect: ModalRect, _mouse: MouseInput) -> Outcome {
         Outcome::Continue
     }
     /// Data for a suggestion popup drawn above this modal, if any.
@@ -241,6 +244,21 @@ pub trait Modal {
     fn resize(&mut self, _width: u16, _height: u16) {}
     /// Draw the body into the rectangle resolved by [`geometry::resolve`].
     fn render(&self, frame: &mut Frame, rect: ModalRect);
+}
+
+/// Move `index` by one in `count` items, wrapping at both ends.
+///
+/// Returns 0 for an empty list so callers need no separate guard.
+pub(crate) fn cycle(index: usize, count: usize, forward: bool) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    let index = index % count;
+    if forward {
+        (index + 1) % count
+    } else {
+        (index + count - 1) % count
+    }
 }
 
 /// The one active modal, if any.
@@ -286,8 +304,8 @@ impl Stack {
     }
 }
 
-impl core::fmt::Debug for Stack {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Debug for Stack {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.active.as_ref() {
             Some(modal) => formatter
                 .debug_struct("Stack")
@@ -298,5 +316,20 @@ impl core::fmt::Debug for Stack {
                 .field("active", &None::<ModalId>)
                 .finish(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cycle;
+
+    #[test]
+    fn cycle_wraps_in_both_directions() {
+        assert_eq!(cycle(0, 3, true), 1);
+        assert_eq!(cycle(2, 3, true), 0);
+        assert_eq!(cycle(0, 3, false), 2);
+        assert_eq!(cycle(1, 3, false), 0);
+        assert_eq!(cycle(7, 3, true), 2);
+        assert_eq!(cycle(0, 0, true), 0);
     }
 }

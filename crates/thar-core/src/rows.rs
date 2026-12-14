@@ -342,14 +342,7 @@ mod tests {
     use crate::date::TodoDate;
     use crate::model::{Todo, TodoId};
     use crate::query::{OwnedSearchView, SearchView};
-
-    fn todos(lines: &[&str]) -> Vec<Todo> {
-        lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-            .collect()
-    }
+    use crate::todos_from_lines;
 
     /// The host lowercases; ASCII inputs make `str::to_lowercase` equivalent.
     /// These tests pass the views explicitly so the boundary stays visible.
@@ -387,7 +380,7 @@ mod tests {
 
     #[test]
     fn all_uncategorised_todos_share_one_none_header() {
-        let list = todos(&["plain one", "plain two", "x done"]);
+        let list = todos_from_lines(&["plain one", "plain two", "x done"]);
         let rows = create_rows(list.iter());
 
         assert_eq!(headers(&rows), vec![(NONE_CONTEXT, 3)]);
@@ -397,7 +390,7 @@ mod tests {
 
     #[test]
     fn one_header_per_contiguous_context_group() {
-        let list = todos(&["one @home", "two @work", "three @work", "four @errand"]);
+        let list = todos_from_lines(&["one @home", "two @work", "three @work", "four @errand"]);
         let rows = create_rows(list.iter());
 
         assert_eq!(
@@ -409,7 +402,7 @@ mod tests {
 
     #[test]
     fn a_repeated_context_gets_a_new_header() {
-        let list = todos(&["one @home", "two @work", "three @home"]);
+        let list = todos_from_lines(&["one @home", "two @work", "three @home"]);
         let rows = create_rows(list.iter());
 
         assert_eq!(headers(&rows), vec![("home", 1), ("work", 1), ("home", 1)]);
@@ -418,7 +411,7 @@ mod tests {
 
     #[test]
     fn headers_report_the_final_count_for_every_group() {
-        let list = todos(&["one @home", "two @home", "three @work", "four", "five"]);
+        let list = todos_from_lines(&["one @home", "two @home", "three @work", "four", "five"]);
         let rows = create_rows(list.iter());
 
         assert_eq!(
@@ -430,7 +423,7 @@ mod tests {
 
     #[test]
     fn only_the_first_context_groups_the_row() {
-        let list = todos(&["one @a @b", "two @a @b", "three @b @a"]);
+        let list = todos_from_lines(&["one @a @b", "two @a @b", "three @b @a"]);
         let rows = create_rows(list.iter());
 
         assert_eq!(headers(&rows), vec![("a", 2), ("b", 1)]);
@@ -438,7 +431,7 @@ mod tests {
 
     #[test]
     fn rows_expose_the_todo_and_its_id() {
-        let list = todos(&["one @home"]);
+        let list = todos_from_lines(&["one @home"]);
         let rows = create_rows(list.iter());
 
         assert!(!rows[0].is_todo());
@@ -460,7 +453,7 @@ mod tests {
 
     #[test]
     fn build_rows_composes_sort_hidden_search_and_grouping() {
-        let list = todos(&[
+        let list = todos_from_lines(&[
             "x done @work",
             "zebra @work",
             "hidden @work h:1",
@@ -535,7 +528,7 @@ mod tests {
 
     #[test]
     fn build_rows_matches_every_term_and_empty_terms_match_all() {
-        let list = todos(&["buy milk @home", "walk dog", "buy bread"]);
+        let list = todos_from_lines(&["buy milk @home", "walk dog", "buy bread"]);
         let home = ["home".to_owned()];
         let views = [
             view("buy milk @home", &home),
@@ -569,7 +562,7 @@ mod tests {
     fn build_rows_accepts_cached_owned_views_and_terms() {
         // The TUI and the WASM boundary keep `OwnedSearchView`s and `String`
         // terms between keystrokes; the builder must take them directly.
-        let list = todos(&["buy milk @home", "walk dog"]);
+        let list = todos_from_lines(&["buy milk @home", "walk dog"]);
         let views = vec![
             OwnedSearchView {
                 text: "buy milk @home".to_owned(),
@@ -590,7 +583,7 @@ mod tests {
 
     #[test]
     fn build_rows_reports_a_view_misalignment_instead_of_panicking() {
-        let list = todos(&["one", "two"]);
+        let list = todos_from_lines(&["one", "two"]);
         let views = [view("one", &[])];
 
         assert_eq!(
@@ -601,7 +594,7 @@ mod tests {
 
     #[test]
     fn build_rows_keeps_the_none_header_and_numbers_across_groups() {
-        let list = todos(&["one", "two @home", "three"]);
+        let list = todos_from_lines(&["one", "two @home", "three"]);
         let home = ["home".to_owned()];
         let views = [
             view("one", &[]),

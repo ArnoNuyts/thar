@@ -3,10 +3,10 @@
 //! The binary opens a todo file and saves edits by default. The write path
 //! creates a missing file, keeps one `<file>.bak` before the first save,
 //! refuses to overwrite an external edit, and replaces the file atomically
-//! through [`thar_store`]. [`load_with_limits`] reads and parses,
-//! [`terminal`] owns the terminal, and [`sync`] watches the file for external edits and owns the
-//! reload and save-blocked recovery policy (see the sync design notes under
-//! `docs/rust-port/`).
+//! through [`thar_store`]. [`file::load_with_limits`] reads and parses,
+//! [`terminal`] owns the terminal, and [`sync`] watches the file for external
+//! edits and owns the reload and save-blocked recovery policy (see the sync
+//! design notes under `docs/rust-port/`).
 //!
 //! The CLI surface mirrors `logic/cli.ts` for the flags the port supports:
 //! `-f/--file`, `-h/--help`, `-v/--version`, `--no-backup`,
@@ -25,10 +25,8 @@ pub mod terminal;
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-pub use cli::{CliCommand, CliError, DEFAULT_FILENAME, format_usage, parse_cli_args};
-pub use file::{
-    LoadError, LoadedFile, get_read_limits, load_with_limits, read_bytes, read_limits_from,
-};
+use cli::{CliCommand, format_usage, parse_cli_args};
+use file::{LoadedFile, get_read_limits, load_with_limits};
 use terminal::{run_tui, today_local};
 
 /// Version printed by `thar-rs --version`.
@@ -88,14 +86,18 @@ fn run_editor(file: std::path::PathBuf, backup: thar_store::BackupPolicy) -> Exi
         }
     };
 
-    // The Ink app creates a missing todo file during startup; this binary is
-    // write-by-default, so it restores that behaviour.
+    // The Ink app creates a missing todo file during startup; the loader
+    // repeats the exclusive create if the file vanishes before its read.
     if let Err(error) = thar_store::ensure_file(&file) {
         eprintln!("thar-rs: cannot create the todo file: {error}");
         return ExitCode::from(1);
     }
 
-    let loaded = match load_with_limits(&file, &limits) {
+    let LoadedFile {
+        todos,
+        limits,
+        bytes,
+    } = match load_with_limits(&file, &limits) {
         Ok(loaded) => loaded,
         Err(error) => {
             // Every remaining load failure is exit 1; the environment check
@@ -104,26 +106,10 @@ fn run_editor(file: std::path::PathBuf, backup: thar_store::BackupPolicy) -> Exi
             return ExitCode::from(1);
         }
     };
-
-    // Build the watcher from what this session actually loaded: the same limits
-    // and the exact bytes, so no environment value is read or file stat is
-    // repeated between the load and the first poll.
-    let sync = crate::sync::FileSync::from_load(&file, &loaded);
-
-    let LoadedFile {
-        todos,
-        error,
-        limits,
-        ..
-    } = loaded;
+    let sync = crate::sync::FileSync::new(&file, limits, bytes);
 
     let today = today_local();
     let mut app = thar_tui::App::new(file.clone(), todos, today);
-    app.set_load_error(error);
-    // The guard exists for every session. Even when `load_error` is already set
-    // (a file deleted between the create and the read), the session writes
-    // nothing until the watcher reloads a file that exists again, which is the
-    // Ink app's recovery path.
     let mut guard = thar_store::SaveGuard::new(file, limits, backup);
     match run_tui(&mut app, &mut guard, sync) {
         Ok(()) => ExitCode::SUCCESS,

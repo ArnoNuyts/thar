@@ -17,8 +17,9 @@
 //!   last accepted content, so a touch (mtime changes, bytes do not) never
 //!   reloads.
 //!
-//! All time enters through [`FileSync::poll`] and [`FileSync::note_write`], so
-//! the tests drive the watcher with explicit [`Instant`]s and never sleep.
+//! Polling and self-write timing enter through [`FileSync::poll`],
+//! [`FileSync::note_write`] and [`FileSync::flush`], so tests drive the watcher
+//! with explicit [`Instant`]s and never sleep.
 //!
 //! # Policy
 //!
@@ -30,12 +31,9 @@
 //!   writes.
 //! - A failed reload is not retried on a timer: the metadata must change again
 //!   before another read happens, so a rejected file cannot cause a toast loop.
-//! - If the file is deleted between the create in `run_editor` and the startup
-//!   read, the watcher has no baseline yet and stays quiet until the file first
-//!   appears; that is not an unreadable-file event. Once the watcher has seen
-//!   the file, deleting it is reported.
-//! - The target is never written from here. Deletes and unreadable files are
-//!   reported instead of recreated.
+//! - Polling never writes or recreates the target; saves go through
+//!   [`FileSync::flush`] and its guard. Deletes and unreadable files are
+//!   reported instead.
 
 use std::fs;
 use std::io;
@@ -43,9 +41,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
 use thar_core::ReadLimits;
+use thar_store::SaveGuard;
 use thar_tui::App;
 
-use crate::file::{LoadError, LoadedFile, parse_bytes, read_bytes};
+use crate::file::{parse_bytes, read_bytes};
 
 /// How often the file metadata is checked, while the loop is idle.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -105,13 +104,8 @@ pub enum ReloadOutcome {
 
 /// A poll-based watcher for one todo file.
 ///
-/// Construct it once per session with the limits the initial load used and the
-/// exact bytes the caller loaded ([`FileSync::from_load`] does both). The first
-/// poll compares the on-disk content against that caller-supplied baseline:
-/// equal bytes are [`ReloadOutcome::Unchanged`] (a no-op for a healthy session),
-/// different bytes reload. The watcher does no I/O at construction, so a change
-/// between the load and the watcher cannot be mistaken for the session's own
-/// state.
+/// Construct it once per session with [`FileSync::new`], which owns the
+/// baseline rules. The watcher does no I/O at construction.
 #[derive(Debug)]
 pub struct FileSync {
     path: PathBuf,
@@ -120,10 +114,6 @@ pub struct FileSync {
     baseline: Vec<u8>,
     /// The metadata seen at the last poll, or `None` when the file is missing.
     observed: Option<Stamp>,
-    /// True until the watcher has seen `path` exist. The initial load already
-    /// reported a never-present file, so the first poll must not turn that note
-    /// into a read error; a file that disappears after being seen still is one.
-    started_missing: bool,
     /// When the next metadata check is due.
     next_poll: Instant,
     /// When a metadata change was first seen, for the reload debounce.
@@ -137,39 +127,25 @@ pub struct FileSync {
 impl FileSync {
     /// Start watching `path` with the same limits the initial load used.
     ///
-    /// `baseline` is the bytes the caller loaded and parsed, or `None` when the
-    /// file was missing. It becomes the first comparison target and the save
-    /// baseline. The watcher arms one debounce immediately, so the first poll
-    /// re-reads the file once the quiet period ends and reports whether it
-    /// still matches `baseline`.
+    /// `baseline` is the exact bytes the caller loaded and parsed; it becomes
+    /// the first comparison target and the save baseline. The watcher does no
+    /// I/O at construction, so a change between the load and the watcher cannot
+    /// be mistaken for this session's own state. The first poll arms one
+    /// debounce immediately, so it re-reads the file once the quiet period ends
+    /// and reports whether it still matches `baseline`: equal bytes are
+    /// [`ReloadOutcome::Unchanged`], different bytes reload.
     #[must_use]
-    pub fn new(path: impl Into<PathBuf>, limits: ReadLimits, baseline: Option<Vec<u8>>) -> Self {
-        // A missing file at load time is the startup state. Deriving it from
-        // the baseline instead of a second stat keeps the load and the watcher
-        // on one observation.
-        let started_missing = baseline.is_none();
+    pub fn new(path: impl Into<PathBuf>, limits: ReadLimits, baseline: Vec<u8>) -> Self {
         Self {
             path: path.into(),
             limits,
-            baseline: baseline.unwrap_or_default(),
+            baseline,
             observed: None,
-            started_missing,
             next_poll: Instant::now(),
             changed_at: Some(Instant::now()),
             suppress_until: None,
             content_reads: 0,
         }
-    }
-
-    /// Build the watcher from a load result.
-    ///
-    /// This is the one constructor the host uses: it takes the load's limits
-    /// and exact bytes (including the missing-file `None`) without a second
-    /// read, so the first poll compares against what the session actually
-    /// loaded.
-    #[must_use]
-    pub fn from_load(path: impl Into<PathBuf>, loaded: &LoadedFile) -> Self {
-        Self::new(path, loaded.limits, loaded.bytes.clone())
     }
 
     /// Adopt bytes the caller has just read, parsed, or written.
@@ -181,14 +157,33 @@ impl FileSync {
         self.baseline = bytes;
     }
 
-    /// The content this session last accepted.
+    /// The content this session last accepted; see [`FileSync::new`].
     ///
-    /// This is the only save baseline: a save passes it to the guard, and a
-    /// failed reload recovers by re-parsing it when the file returns to the
-    /// same bytes.
+    /// A save passes it to the guard, and recovery re-parses it when the file
+    /// returns to the same bytes.
     #[must_use]
     pub fn baseline(&self) -> &[u8] {
         &self.baseline
+    }
+
+    /// Write the dirty list now through `guard` and record the outcome.
+    ///
+    /// On success the written bytes become the baseline and the self-write
+    /// window starts after the rename. On failure the target is untouched, the
+    /// app records the bounded error and stays dirty.
+    pub fn flush(&mut self, app: &mut App, guard: &mut SaveGuard, now: Instant) {
+        match guard.save(app.todos().iter(), self.baseline()) {
+            Ok(bytes) => {
+                self.saved(bytes, Instant::now());
+                app.mark_saved();
+            }
+            Err(error) => app.mark_save_failed(now, error.to_string()),
+        }
+    }
+
+    fn saved(&mut self, bytes: Vec<u8>, now: Instant) {
+        self.note_write(now);
+        self.adopt(bytes);
     }
 
     /// Record a save at `now`.
@@ -253,16 +248,6 @@ impl FileSync {
         match read_bytes(&self.path, &self.limits) {
             Ok(bytes) if bytes == self.baseline => Some(ReloadOutcome::Unchanged),
             Ok(bytes) => Some(ReloadOutcome::Changed(bytes)),
-            // The process started without a file (the initial load already
-            // reported that) and the file has never existed since. Wait for it
-            // to appear instead of replacing the startup note with a read
-            // error; a file that was seen and then deleted still reports.
-            Err(LoadError::Io(error))
-                if error.kind() == io::ErrorKind::NotFound && self.started_missing =>
-            {
-                self.observed = None;
-                None
-            }
             Err(error) => Some(ReloadOutcome::Unreadable(bounded_message(
                 &error.to_string(),
             ))),
@@ -293,9 +278,9 @@ impl FileSync {
             return;
         };
 
-        let bytes = match outcome {
-            ReloadOutcome::Changed(bytes) => bytes,
-            ReloadOutcome::Unchanged if app.load_error().is_some() => self.baseline.clone(),
+        let changed = match outcome {
+            ReloadOutcome::Changed(bytes) => Some(bytes),
+            ReloadOutcome::Unchanged if app.load_error().is_some() => None,
             ReloadOutcome::Unchanged => return,
             ReloadOutcome::Unreadable(message) => {
                 app.reload_failed(message);
@@ -303,7 +288,8 @@ impl FileSync {
             }
         };
 
-        let todos = match parse_bytes(&bytes, &self.limits) {
+        let bytes = changed.as_deref().unwrap_or(&self.baseline);
+        let todos = match parse_bytes(bytes, &self.limits) {
             Ok(todos) => todos,
             Err(error) => {
                 app.reload_failed(bounded_message(&error.to_string()));
@@ -311,7 +297,9 @@ impl FileSync {
             }
         };
 
-        self.adopt(bytes);
+        if let Some(bytes) = changed {
+            self.adopt(bytes);
+        }
         app.reloaded(todos);
         app.push_toast(RELOADED_MESSAGE);
     }
@@ -320,9 +308,6 @@ impl FileSync {
     fn observe(&mut self, now: Instant) {
         match fs::metadata(&self.path) {
             Ok(metadata) => {
-                // From here on a disappearance is a real deletion, not the
-                // startup state.
-                self.started_missing = false;
                 let stamp = Stamp::of(&metadata);
                 if self.observed != Some(stamp) {
                     self.observed = Some(stamp);

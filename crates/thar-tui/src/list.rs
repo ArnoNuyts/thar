@@ -172,22 +172,14 @@ mod tests {
     use super::{ListModel, ListRow};
     use crate::entry::TodoEntry;
     use crate::search::view_for;
-    use thar_core::{RowError, Todo, TodoDate, TodoId};
-
-    fn todos(lines: &[&str]) -> Vec<Todo> {
-        lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-            .collect()
-    }
+    use thar_core::{RowError, TodoDate, todos_from_lines};
 
     fn today() -> TodoDate {
         "2026-11-15".parse::<TodoDate>().expect("valid date")
     }
 
     fn build(lines: &[&str], query: &str) -> ListModel {
-        let list = todos(lines);
+        let list = todos_from_lines(lines);
         let views: Vec<_> = list.iter().map(view_for).collect();
         ListModel::build(&list, &views, query, false, today()).expect("aligned")
     }
@@ -288,7 +280,7 @@ mod tests {
     /// separate-slices path for the same list and query.
     #[test]
     fn entries_build_the_same_rows_as_a_plain_pair() {
-        let list = todos(&["one @home", "two", "three @home"]);
+        let list = todos_from_lines(&["one @home", "two", "three @home"]);
         let views: Vec<_> = list.iter().map(view_for).collect();
         let paired = ListModel::build(&list, &views, "  ", false, today()).expect("aligned");
 
@@ -297,11 +289,10 @@ mod tests {
         assert_eq!(owned, paired);
     }
 
-    /// A misaligned pair is rejected instead of quietly producing no rows: the
-    /// old fallback could hide the whole list in release builds.
+    /// A misaligned pair is rejected instead of quietly producing no rows.
     #[test]
     fn misaligned_views_are_reported() {
-        let list = todos(&["one"]);
+        let list = todos_from_lines(&["one"]);
         let views = Vec::new();
         let error = ListModel::build(&list, &views, "", false, today())
             .expect_err("one todo but no views must be rejected");

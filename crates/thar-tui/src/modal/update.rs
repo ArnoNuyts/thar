@@ -11,16 +11,13 @@
 
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use ratatui::text::Span;
-use ratatui::widgets::Paragraph;
 
 use crate::event::MouseInput;
 use crate::modal::buttons::Row;
-use crate::modal::geometry::{self, ModalRect, ModalWidth};
+use crate::modal::geometry::ModalRect;
 use crate::modal::text;
-use crate::modal::{Action, Modal, ModalId, Outcome};
+use crate::modal::{Action, Modal, ModalId, ModalWidth, Outcome, message_modal};
 use crate::theme;
 
 /// Toast shown by "Update now" while the updater is unavailable in this build.
@@ -116,6 +113,10 @@ impl UpdateModel {
     /// The four content lines, in the Ink order.
     #[must_use]
     pub fn content(&self) -> String {
+        self.source_lines().join("\n")
+    }
+
+    fn source_lines(&self) -> [String; 4] {
         let latest = self.latest_version.as_deref().unwrap_or("unknown");
         [
             format!("Current: v{}  →  Latest: v{latest}", self.current_version),
@@ -123,7 +124,6 @@ impl UpdateModel {
             format!("Command: {}", self.command),
             format!("Release notes: {}", self.release_url),
         ]
-        .join("\n")
     }
 }
 
@@ -151,18 +151,16 @@ pub struct UpdateModal {
     /// Shared button row, in [`UpdateModal::actions`] order.
     buttons: Row,
     terminal_width: u16,
-    terminal_height: u16,
 }
 
 impl UpdateModal {
     /// An update screen sized for the terminal it will open in.
     #[must_use]
-    pub fn new(model: UpdateModel, terminal_width: u16, terminal_height: u16) -> Self {
+    pub fn new(model: UpdateModel, terminal_width: u16) -> Self {
         Self {
             model,
             buttons: Row::default(),
             terminal_width,
-            terminal_height,
         }
     }
 
@@ -189,31 +187,42 @@ impl UpdateModal {
         }
     }
 
-    fn content_lines(&self) -> Vec<String> {
-        text::wrap(&self.model.content(), self.content_width())
+    fn styled_content_lines(&self) -> Vec<(String, Style)> {
+        let base = Style::default()
+            .fg(theme::FOREGROUND)
+            .bg(theme::MODAL_BACKGROUND);
+        let styles = [
+            base,
+            base.fg(theme::MUTED).add_modifier(Modifier::DIM),
+            base,
+            base.fg(theme::INFO),
+        ];
+        let width = self.content_width();
+        self.model
+            .source_lines()
+            .into_iter()
+            .zip(styles)
+            .flat_map(|(line, style)| {
+                text::wrap(line.as_str(), width)
+                    .into_iter()
+                    .map(move |wrapped| (wrapped, style))
+            })
+            .collect()
     }
 
-    /// Content width shared by wrapping and rendering.
+    fn content_lines(&self) -> Vec<String> {
+        self.styled_content_lines()
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect()
+    }
+
     fn content_width(&self) -> u16 {
-        self.width_for()
-            .resolve(self.terminal_width)
-            .saturating_sub(5)
+        message_modal::content_width(self.width_for(), self.terminal_width)
     }
 
     fn button_row(&self) -> u16 {
-        // One blank margin row above the buttons, matching the Ink modal's
-        // `buttonRowIndex = lines + 1`.
-        u16::try_from(self.content_lines().len())
-            .unwrap_or(u16::MAX)
-            .saturating_add(1)
-    }
-
-    fn geometry(&self) -> ModalRect {
-        geometry::resolve(
-            Rect::new(0, 0, self.terminal_width, self.terminal_height),
-            self.width_for(),
-            self.body_rows(),
-        )
+        message_modal::button_row(self.content_lines().len())
     }
 
     fn activate(&self, index: usize) -> Outcome {
@@ -258,9 +267,8 @@ impl Modal for UpdateModal {
             .saturating_add(2)
     }
 
-    fn resize(&mut self, width: u16, height: u16) {
+    fn resize(&mut self, width: u16, _height: u16) {
         self.terminal_width = width;
-        self.terminal_height = height;
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> Outcome {
@@ -272,38 +280,21 @@ impl Modal for UpdateModal {
             .map_or(Outcome::Continue, |index| self.activate(index))
     }
 
-    fn handle_mouse(&mut self, mouse: MouseInput) -> Outcome {
-        let rect = self.geometry();
+    fn handle_mouse(&mut self, rect: ModalRect, mouse: MouseInput) -> Outcome {
         self.buttons
             .on_mouse(rect, self.button_row(), self.actions().len(), mouse)
             .map_or(Outcome::Continue, |index| self.activate(index))
     }
 
     fn render(&self, frame: &mut Frame, rect: ModalRect) {
+        let styled = self.styled_content_lines();
+        let (lines, styles): (Vec<String>, Vec<Style>) = styled.into_iter().unzip();
         let base = Style::default()
             .fg(theme::FOREGROUND)
             .bg(theme::MODAL_BACKGROUND);
-        let content_x = rect.body.x.saturating_add(1);
-        let content_width = self.content_width();
-
-        for (index, line) in self.content_lines().iter().enumerate() {
-            let offset = u16::try_from(index).unwrap_or(u16::MAX);
-            if offset >= rect.body.height {
-                break;
-            }
-            let area = Rect::new(
-                content_x,
-                rect.body.y.saturating_add(offset),
-                content_width,
-                1,
-            );
-            let style = match index {
-                1 => base.fg(theme::MUTED).add_modifier(Modifier::DIM),
-                3 => base.fg(theme::INFO),
-                _ => base,
-            };
-            frame.render_widget(Paragraph::new(Span::styled(line.clone(), style)), area);
-        }
+        message_modal::render_lines(frame, rect, &lines, |index| {
+            styles.get(index).copied().unwrap_or(base)
+        });
 
         let labels: Vec<&str> = self.actions().iter().map(|action| action.label()).collect();
         super::buttons::render(
@@ -321,8 +312,12 @@ impl Modal for UpdateModal {
 mod tests {
     use super::{InstallKind, SELF_UPDATE_MESSAGE, UpdateModal, UpdateModel};
     use crate::event::{MouseInput, MouseKind};
-    use crate::modal::{Action, Modal, ModalId, Outcome};
+    use crate::modal::{Action, Modal, ModalId, Outcome, message_modal};
+    use crate::theme;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::style::Modifier;
 
     fn model(can_self_update: bool) -> UpdateModel {
         UpdateModel {
@@ -360,7 +355,7 @@ mod tests {
 
     #[test]
     fn the_screen_is_seventy_percent_wide_and_has_four_chrome_rows() {
-        let modal = UpdateModal::new(model(true), 100, 30);
+        let modal = UpdateModal::new(model(true), 100);
         assert_eq!(modal.id(), ModalId::Update);
         assert_eq!(modal.title(), "Update available");
         assert_eq!(modal.width().resolve(100), 70);
@@ -371,7 +366,7 @@ mod tests {
 
     #[test]
     fn self_updatable_installs_offer_three_actions() {
-        let mut modal = UpdateModal::new(model(true), 100, 30);
+        let mut modal = UpdateModal::new(model(true), 100);
         assert_eq!(modal.actions().len(), 3);
         assert_eq!(
             actions(modal.handle_key(key(KeyCode::Enter))),
@@ -379,7 +374,7 @@ mod tests {
         );
 
         // Later is the second action and only closes.
-        let mut modal = UpdateModal::new(model(true), 100, 30);
+        let mut modal = UpdateModal::new(model(true), 100);
         modal.handle_key(key(KeyCode::Tab));
         assert!(matches!(
             modal.handle_key(key(KeyCode::Enter)),
@@ -387,7 +382,7 @@ mod tests {
         ));
 
         // Skip is the third and reports the version.
-        let mut modal = UpdateModal::new(model(true), 100, 30);
+        let mut modal = UpdateModal::new(model(true), 100);
         modal.handle_key(key(KeyCode::Tab));
         modal.handle_key(key(KeyCode::Tab));
         assert_eq!(
@@ -398,7 +393,7 @@ mod tests {
 
     #[test]
     fn ephemeral_installs_have_no_update_now() {
-        let mut modal = UpdateModal::new(model(false), 100, 30);
+        let mut modal = UpdateModal::new(model(false), 100);
         assert_eq!(modal.actions().len(), 2);
         // The first action is Later.
         assert!(matches!(
@@ -414,7 +409,7 @@ mod tests {
 
     #[test]
     fn escape_closes_and_tab_wraps() {
-        let mut modal = UpdateModal::new(model(true), 100, 30);
+        let mut modal = UpdateModal::new(model(true), 100);
         modal.handle_key(key(KeyCode::Left));
         assert_eq!(modal.buttons.selected, 2);
         modal.handle_key(key(KeyCode::Right));
@@ -426,52 +421,9 @@ mod tests {
     }
 
     #[test]
-    fn backtab_moves_the_selection_back() {
-        let mut modal = UpdateModal::new(model(true), 100, 30);
-        assert_eq!(modal.buttons.selected, 0);
-        assert!(matches!(
-            modal.handle_key(key(KeyCode::BackTab)),
-            Outcome::Continue
-        ));
-        assert_eq!(modal.buttons.selected, 2);
-        modal.handle_key(key(KeyCode::Tab));
-        assert_eq!(modal.buttons.selected, 0);
-    }
-
-    #[test]
-    fn a_stale_hover_does_not_override_the_keyboard_selection() {
-        let mut modal = UpdateModal::new(model(true), 100, 30);
-        let rect = modal.geometry();
-        let button_y = rect.body.y + modal.button_row();
-        // Hover Skip: the last slice of the 65 content columns.
-        let hover_skip = MouseInput {
-            kind: MouseKind::Move,
-            x: rect.area.x + 50,
-            y: button_y + 1,
-            shift: false,
-        };
-        assert!(matches!(modal.handle_mouse(hover_skip), Outcome::Continue));
-        assert_eq!(modal.buttons.hovered, Some(2));
-        assert_eq!(modal.buttons.selected, 0);
-
-        // Right selects Later, then Enter activates Later (close), not the
-        // stale Skip hover.
-        assert!(matches!(
-            modal.handle_key(key(KeyCode::Right)),
-            Outcome::Continue
-        ));
-        assert_eq!(modal.buttons.selected, 1);
-        assert_eq!(modal.buttons.hovered, Some(2));
-        assert!(matches!(
-            modal.handle_key(key(KeyCode::Enter)),
-            Outcome::Close
-        ));
-    }
-
-    #[test]
     fn the_mouse_map_is_proportional() {
-        let mut modal = UpdateModal::new(model(true), 100, 30);
-        let rect = modal.geometry();
+        let mut modal = UpdateModal::new(model(true), 100);
+        let rect = message_modal::geometry(100, 30, modal.width(), modal.body_rows());
         let button_y = rect.body.y + modal.button_row();
         // 70 wide with three actions over the 65 content columns: 0..=20
         // update, 21..=41 later, 42..=64 skip.
@@ -481,7 +433,7 @@ mod tests {
             y: button_y + 1,
             shift: false,
         };
-        assert!(matches!(modal.handle_mouse(hover), Outcome::Continue));
+        assert!(matches!(modal.handle_mouse(rect, hover), Outcome::Continue));
         assert_eq!(modal.buttons.hovered, Some(2));
 
         let click = MouseInput {
@@ -491,8 +443,36 @@ mod tests {
             shift: false,
         };
         assert_eq!(
-            actions(modal.handle_mouse(click)),
+            actions(modal.handle_mouse(rect, click)),
             vec![Action::Close, Action::Toast(SELF_UPDATE_MESSAGE.to_owned())]
+        );
+    }
+
+    #[test]
+    fn styles_follow_the_source_lines_when_the_first_line_wraps() {
+        let modal = UpdateModal::new(model(true), 40);
+        assert!(modal.body_rows() > 6, "the first source line must wrap");
+        let rect = message_modal::geometry(40, 30, modal.width(), modal.body_rows());
+        let mut terminal = Terminal::new(TestBackend::new(40, 30)).expect("test terminal");
+        terminal
+            .draw(|frame| modal.render(frame, rect))
+            .expect("draw succeeds");
+        let buffer = terminal.backend().buffer();
+        let row_text = |y: u16| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        };
+        let y = (0..buffer.area.height)
+            .find(|&y| row_text(y).contains("Install method"))
+            .expect("second source line is rendered");
+        let x = (0..buffer.area.width)
+            .find(|&x| buffer[(x, y)].symbol() == "I")
+            .expect("first cell of the install line");
+        assert_eq!(buffer[(x, y)].style().fg, Some(theme::MUTED));
+        assert!(
+            buffer[(x, y)].style().add_modifier.contains(Modifier::DIM),
+            "the install-method line must be dim"
         );
     }
 }

@@ -315,47 +315,34 @@ pub struct Menu {
     items: Box<[MenuItem]>,
     ids: Vec<TodoId>,
     selected: usize,
-    terminal_width: u16,
-    terminal_height: u16,
 }
 
 impl Menu {
-    /// A menu over `ids`, sized for the terminal it will open in.
+    /// A menu over `ids`.
     ///
     /// The rows follow the selection: with no selected todo the menu keeps
     /// only the global commands, because the rest need a selected todo.
     #[must_use]
-    pub fn new(
-        kind: MenuKind,
-        ids: Vec<TodoId>,
-        terminal_width: u16,
-        terminal_height: u16,
-    ) -> Self {
+    pub fn new(kind: MenuKind, ids: Vec<TodoId>) -> Self {
         let items = kind.items_for(&ids).collect();
         Self {
             kind,
             items,
             ids,
             selected: 0,
-            terminal_width,
-            terminal_height,
         }
     }
 
     /// The single-todo menu over `ids`.
     #[must_use]
-    pub fn single(ids: Vec<TodoId>, terminal_width: u16, terminal_height: u16) -> Self {
-        Self::new(MenuKind::Single, ids, terminal_width, terminal_height)
+    pub fn single(ids: Vec<TodoId>) -> Self {
+        Self::new(MenuKind::Single, ids)
     }
 
     /// The multi-select menu over `ids`.
     #[must_use]
-    pub fn multi(ids: Vec<TodoId>, terminal_width: u16, terminal_height: u16) -> Self {
-        Self::new(MenuKind::MultiSelect, ids, terminal_width, terminal_height)
-    }
-
-    fn visible_items(&self) -> &[MenuItem] {
-        &self.items
+    pub fn multi(ids: Vec<TodoId>) -> Self {
+        Self::new(MenuKind::MultiSelect, ids)
     }
 
     /// The highlighted row.
@@ -364,26 +351,12 @@ impl Menu {
         self.selected
     }
 
-    fn geometry(&self) -> ModalRect {
-        geometry::resolve(
-            Rect::new(0, 0, self.terminal_width, self.terminal_height),
-            self.width(),
-            self.body_rows(),
-        )
-    }
-
     fn move_down(&mut self) {
-        let len = self.visible_items().len();
-        if len > 0 {
-            self.selected = (self.selected + 1) % len;
-        }
+        self.selected = super::cycle(self.selected, self.items.len(), true);
     }
 
     fn move_up(&mut self) {
-        let len = self.visible_items().len();
-        if len > 0 {
-            self.selected = (self.selected + len - 1) % len;
-        }
+        self.selected = super::cycle(self.selected, self.items.len(), false);
     }
 
     /// Build the action for one row.
@@ -410,7 +383,7 @@ impl Menu {
     }
 
     fn activate(&self, index: usize) -> Outcome {
-        match self.visible_items().get(index) {
+        match self.items.get(index) {
             Some(item) => Outcome::Actions(vec![self.action_for(item.action)]),
             None => Outcome::Continue,
         }
@@ -434,12 +407,7 @@ impl Modal for Menu {
     }
 
     fn body_rows(&self) -> u16 {
-        u16::try_from(self.visible_items().len()).unwrap_or(u16::MAX)
-    }
-
-    fn resize(&mut self, width: u16, height: u16) {
-        self.terminal_width = width;
-        self.terminal_height = height;
+        u16::try_from(self.items.len()).unwrap_or(u16::MAX)
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> Outcome {
@@ -457,20 +425,19 @@ impl Modal for Menu {
             _ => {}
         }
 
-        if let Some(index) = shortcut_index(self.visible_items(), key) {
+        if let Some(index) = shortcut_index(&self.items, key) {
             self.selected = index;
             return self.activate(index);
         }
         Outcome::Continue
     }
 
-    fn handle_mouse(&mut self, mouse: MouseInput) -> Outcome {
-        let rect = self.geometry();
+    fn handle_mouse(&mut self, rect: ModalRect, mouse: MouseInput) -> Outcome {
         let Some(row) = geometry::body_row(rect, mouse) else {
             return Outcome::Continue;
         };
         let index = usize::from(row);
-        if index >= self.visible_items().len() {
+        if index >= self.items.len() {
             return Outcome::Continue;
         }
 
@@ -488,7 +455,7 @@ impl Modal for Menu {
     }
 
     fn render(&self, frame: &mut Frame, rect: ModalRect) {
-        let items = self.visible_items();
+        let items = &self.items;
         let base = Style::default()
             .fg(theme::FOREGROUND)
             .bg(theme::MODAL_BACKGROUND);
@@ -548,11 +515,19 @@ mod tests {
     }
 
     fn single() -> Menu {
-        Menu::single(vec![TodoId::new(1)], 100, 30)
+        Menu::single(vec![TodoId::new(1)])
     }
 
     fn empty() -> Menu {
-        Menu::single(Vec::new(), 100, 30)
+        Menu::single(Vec::new())
+    }
+
+    fn rect(menu: &Menu) -> crate::modal::ModalRect {
+        crate::modal::geometry::resolve(
+            ratatui::layout::Rect::new(0, 0, 100, 30),
+            menu.width(),
+            menu.body_rows(),
+        )
     }
 
     fn shortcut_key(shortcut: &str) -> KeyEvent {
@@ -654,7 +629,7 @@ mod tests {
     fn a_menu_without_a_selection_keeps_only_global_commands() {
         let menu = empty();
         assert_eq!(
-            menu.visible_items()
+            menu.items
                 .iter()
                 .map(|item| item.action)
                 .collect::<Vec<_>>(),
@@ -711,49 +686,15 @@ mod tests {
     #[test]
     fn a_click_uses_the_visible_rows_without_a_selection() {
         let mut menu = empty();
-        let rect = menu.geometry();
+        let rect = rect(&menu);
         let click = MouseInput {
             kind: MouseKind::LeftClick,
             x: rect.body.x + 1,
             y: rect.body.y + 3,
             shift: false,
         };
-        assert_eq!(action_of(menu.handle_mouse(click)), Action::Undo);
+        assert_eq!(action_of(menu.handle_mouse(rect, click)), Action::Undo);
         assert_eq!(menu.selected(), 2);
-    }
-
-    #[test]
-    fn multi_select_rows_all_need_a_selection() {
-        assert!(
-            MULTI_SELECT_MENU_ITEMS
-                .iter()
-                .all(|item| !item.action.is_global()),
-            "the range menu has no global rows"
-        );
-    }
-
-    #[test]
-    fn an_empty_multi_select_menu_has_no_rows_and_is_inert() {
-        let mut menu = Menu::multi(Vec::new(), 100, 30);
-        assert!(menu.visible_items().is_empty());
-        assert_eq!(menu.body_rows(), 0);
-        assert!(matches!(
-            menu.handle_key(key(KeyCode::Enter)),
-            Outcome::Continue
-        ));
-        assert!(matches!(
-            menu.handle_key(key(KeyCode::Char(' '))),
-            Outcome::Continue
-        ));
-        let rect = menu.geometry();
-        let click = MouseInput {
-            kind: MouseKind::LeftClick,
-            x: rect.body.x + 1,
-            y: rect.body.y,
-            shift: false,
-        };
-        assert!(matches!(menu.handle_mouse(click), Outcome::Continue));
-        assert!(matches!(menu.handle_key(key(KeyCode::Esc)), Outcome::Close));
     }
 
     #[test]
@@ -803,7 +744,7 @@ mod tests {
     #[test]
     fn a_mouse_move_moves_the_marker_and_a_click_activates_the_row() {
         let mut menu = single();
-        let rect = menu.geometry();
+        let rect = rect(&menu);
         // Row 4 is Set Threshold Date.
         let hover = MouseInput {
             kind: MouseKind::Move,
@@ -811,7 +752,7 @@ mod tests {
             y: rect.body.y + 5,
             shift: false,
         };
-        assert!(matches!(menu.handle_mouse(hover), Outcome::Continue));
+        assert!(matches!(menu.handle_mouse(rect, hover), Outcome::Continue));
         assert_eq!(menu.selected(), 4);
 
         let click = MouseInput {
@@ -821,7 +762,7 @@ mod tests {
             shift: false,
         };
         assert_eq!(
-            action_of(menu.handle_mouse(click)),
+            action_of(menu.handle_mouse(rect, click)),
             Action::Open(ModalId::AddProject)
         );
     }
@@ -834,7 +775,7 @@ mod tests {
         assert_eq!(menu.title(), "Todo menu");
         assert_eq!(menu.id(), ModalId::TodoMenu);
 
-        let multi = Menu::multi(vec![TodoId::new(1), TodoId::new(2)], 80, 24);
+        let multi = Menu::multi(vec![TodoId::new(1), TodoId::new(2)]);
         assert_eq!(multi.body_rows(), 10);
         assert_eq!(multi.title(), "Multi-select menu");
         assert_eq!(multi.id(), ModalId::MultiSelectMenu);

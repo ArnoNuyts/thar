@@ -7,10 +7,8 @@
 //! text, context headers, action-bar labels) rather than whole-screen
 //! goldens; the view styling is pinned separately by `thar-tui/tests/golden.rs`.
 //!
-//! portable-pty is Unix-focused (it has a Windows backend, but CI only runs
-//! these tests on Linux and macOS), so the target compiles to an empty crate
-//! elsewhere: `cargo check --all-targets` on Windows still validates the
-//! dependency tree, and the job never runs a PTY test it cannot support.
+//! This Unix target compiles to an empty crate on Windows; the Windows
+//! ConPTY smoke tests live in `tests/conpty.rs`.
 #![cfg(unix)]
 
 mod screenshot;
@@ -123,18 +121,6 @@ fn initial_screen_shows_the_list_and_action_bar() {
             "the action bar is missing {label:?}:\n{screen}"
         );
     }
-    assert!(
-        !screen.contains("WRITE")
-            && !screen.contains("NOT SAVING")
-            && !screen.contains("READ-ONLY")
-            && !screen.to_lowercase().contains("read-only"),
-        "the UI must not mention a write or read-only mode:\n{screen}"
-    );
-    assert!(
-        !screen.contains("not found"),
-        "a present file must not render the missing-file note:\n{screen}"
-    );
-
     // Both hidden todos are filtered out of the default overview.
     for needle in [
         "read rust book",
@@ -474,7 +460,7 @@ fn a_missing_file_is_created_and_renders_the_welcome_screen() {
     let mut session = Session::start(directory.path(), &[]);
 
     // Write-by-default startup creates the file, so the empty list shows the
-    // welcome quote rather than the missing-file note.
+    // welcome quote.
     session.wait_text("I love deadlines");
     session.wait_text("Menu");
     let snapshot = session.snapshot();

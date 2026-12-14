@@ -125,6 +125,19 @@ pub fn parse_file(data: &str, limits: &ReadLimits) -> Result<Vec<Todo>, CoreErro
     Ok(todos)
 }
 
+/// Parse fixture lines with load-order ids.
+///
+/// Test support exposed so the workspace crates share one fixture builder.
+#[doc(hidden)]
+#[must_use]
+pub fn todos_from_lines(lines: &[&str]) -> Vec<Todo> {
+    lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ReadLimits, TodoDate, parse_file, serialize_file};

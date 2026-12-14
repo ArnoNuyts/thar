@@ -53,6 +53,24 @@ fn a_run_against_a_directory_does_not_change_the_directory() {
 }
 
 #[test]
+fn a_missing_file_that_cannot_be_created_exits_one() {
+    let dir = TempDir::new("startup-missing-parent");
+    let parent = dir.join("absent");
+    let path = parent.join("todo.txt");
+
+    let output = thar()
+        .arg("--file")
+        .arg(&path)
+        .output()
+        .expect("run thar-rs");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!path.exists());
+    assert!(!parent.exists());
+    assert!(!stderr(&output).is_empty());
+}
+
+#[test]
 fn a_missing_file_is_created_before_terminal_setup() {
     let dir = TempDir::new("startup-missing");
     let path = dir.join("todo.txt");

@@ -19,7 +19,9 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use thar_core::{SearchView, Todo, TodoDate, TodoId, build_rows, create_rows, sort_by_importance};
+use thar_core::{
+    SearchView, TodoDate, build_rows, create_rows, sort_by_importance, todos_from_lines,
+};
 
 const TODAY: &str = "2026-11-15";
 
@@ -177,12 +179,9 @@ fn measure_build_rows_at_50_3k_10k() {
 
     for size in [50usize, 3_000, 10_000] {
         let lines = generated_lines(size);
+        let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         let parse_started = Instant::now();
-        let todos: Vec<Todo> = lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-            .collect();
+        let todos = todos_from_lines(&line_refs);
         let parse_time = parse_started.elapsed();
 
         // The host's view build: one `toLowerCase` per field, once per load.
@@ -245,11 +244,8 @@ fn measure_build_rows_at_50_3k_10k() {
     // Also show the raw stage cost so a regression can be attributed to a
     // stage instead of "build_rows got slower".
     let lines = generated_lines(10_000);
-    let todos: Vec<Todo> = lines
-        .iter()
-        .enumerate()
-        .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-        .collect();
+    let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let todos = todos_from_lines(&line_refs);
     let (sort_p50, _) = measure(40, || {
         black_box(sort_by_importance(&todos, today));
     });

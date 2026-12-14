@@ -311,6 +311,7 @@ mod tests {
     use super::{SearchView, filter_by_search, sort_by_importance};
     use crate::date::TodoDate;
     use crate::model::{Priority, State, Todo, TodoId};
+    use crate::todos_from_lines;
 
     fn today() -> TodoDate {
         "2026-11-15".parse::<TodoDate>().expect("valid today")
@@ -326,16 +327,8 @@ mod tests {
         }
     }
 
-    fn todos(lines: &[&str]) -> Vec<Todo> {
-        lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-            .collect()
-    }
-
     fn sorted_lines(lines: &[&str]) -> Vec<String> {
-        let todos = todos(lines);
+        let todos = todos_from_lines(lines);
         sort_by_importance(&todos, today())
             .into_iter()
             .map(|index| todos[index].to_string())
@@ -378,7 +371,7 @@ mod tests {
 
     #[test]
     fn sort_does_not_mutate_the_input() {
-        let list = todos(&["b @b", "a @a"]);
+        let list = todos_from_lines(&["b @b", "a @a"]);
         let before: Vec<String> = list.iter().map(Todo::to_string).collect();
         let _ = sort_by_importance(&list, today());
         let after: Vec<String> = list.iter().map(Todo::to_string).collect();

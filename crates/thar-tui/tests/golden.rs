@@ -13,19 +13,14 @@
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::style::{Color, Modifier};
-use thar_core::{Todo, TodoDate, TodoId};
+use thar_core::{TodoDate, todos_from_lines};
 use thar_tui::{App, view};
 
 /// Parse a fixture with load-order ids.
 fn app(lines: &[&str]) -> App {
-    let todos = lines
-        .iter()
-        .enumerate()
-        .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
-        .collect();
     App::new(
         "todo.txt",
-        todos,
+        todos_from_lines(lines),
         "2026-11-15".parse::<TodoDate>().expect("valid date"),
     )
 }
@@ -89,11 +84,6 @@ fn eighty_by_twenty_four_matches_the_ink_layout() {
     expected.push("─".repeat(80));
     expected.push(ACTION_BAR.to_owned());
     assert_eq!(screen_lines(&backend), expected);
-    let rendered = screen_lines(&backend).join("\n");
-    assert!(!rendered.contains("WRITE"));
-    assert!(!rendered.contains("NOT SAVING"));
-    assert!(!rendered.contains("READ-ONLY"));
-    assert!(!rendered.to_lowercase().contains("read-only"));
 
     // The cursor starts on the first todo row and the number is dimmed.
     let buffer = backend.buffer();

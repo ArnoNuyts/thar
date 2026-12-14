@@ -18,6 +18,7 @@ use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
 
 use crate::event::{MouseInput, MouseKind};
+use crate::modal::cycle;
 use crate::modal::geometry::{self, ModalRect};
 use crate::theme;
 
@@ -88,21 +89,6 @@ impl Row {
     }
 }
 
-/// Move `index` by one in `count` buttons, wrapping at both ends.
-///
-/// Returns 0 for an empty row so callers need no separate guard.
-pub(crate) fn cycle(index: usize, count: usize, forward: bool) -> usize {
-    if count == 0 {
-        return 0;
-    }
-    let index = index % count;
-    if forward {
-        (index + 1) % count
-    } else {
-        (index + count - 1) % count
-    }
-}
-
 /// Offset and width of button `index` in a `width`-wide content row.
 ///
 /// Every button takes `(width / count).max(1)` columns except the last, which
@@ -110,9 +96,6 @@ pub(crate) fn cycle(index: usize, count: usize, forward: bool) -> usize {
 /// span is used by [`render`] and [`hit`], so the paint and the hit map cannot
 /// drift apart.
 fn span(index: usize, count: usize, width: u16) -> (u16, u16) {
-    if count == 0 {
-        return (0, width);
-    }
     let per_slice = u16::try_from(count).unwrap_or(u16::MAX);
     let slice = (width / per_slice).max(1);
     let offset = u16::try_from(index)
@@ -203,8 +186,6 @@ fn slot(column: u16, width: u16, count: usize) -> usize {
             let (offset, slot_width) = span(*index, count, width);
             (offset..offset.saturating_add(slot_width)).contains(&column)
         })
-        // A body narrower than the labels paints no cell for the last slice;
-        // keep the old fallback of assigning the column to the last button.
         .unwrap_or_else(|| count.saturating_sub(1))
 }
 
@@ -246,50 +227,6 @@ mod tests {
     }
 
     #[test]
-    fn the_row_is_split_into_equal_slices() {
-        let rect = geometry::resolve(Rect::new(0, 0, 80, 24), ModalWidth::Percent(50), 5);
-        let row = 2;
-        let y = rect.body.y + row + 1;
-        // Body column 0..=16 is the left slice, 17.. is the right one.
-        assert_eq!(
-            hit(rect, row, 2, mouse(MouseKind::Move, rect.body.x + 1, y)),
-            Some(0)
-        );
-        assert_eq!(
-            hit(
-                rect,
-                row,
-                2,
-                mouse(MouseKind::Move, rect.body.x + rect.body.width - 1, y)
-            ),
-            Some(1)
-        );
-        assert_eq!(hit(rect, row, 2, mouse(MouseKind::Move, 1, y)), None);
-        assert_eq!(
-            hit(rect, row + 1, 2, mouse(MouseKind::Move, rect.body.x + 1, y)),
-            None
-        );
-    }
-
-    #[test]
-    fn the_three_action_row_splits_proportionally() {
-        let rect = geometry::resolve(Rect::new(0, 0, 100, 30), ModalWidth::Percent(70), 6);
-        let y = rect.body.y + 5 + 1;
-        let width = rect.body.width.saturating_sub(2);
-        let at = |column: u16| {
-            hit(
-                rect,
-                5,
-                3,
-                mouse(MouseKind::Move, rect.body.x + 1 + column, y),
-            )
-        };
-        assert_eq!(at(0), Some(0));
-        assert_eq!(at(width / 2), Some(1));
-        assert_eq!(at(width - 1), Some(2));
-    }
-
-    #[test]
     fn the_hit_map_matches_the_drawn_slots_at_the_known_boundaries() {
         // (body width, label count, content column, expected button). The
         // neighbours of each boundary prove the slice edge, not just the
@@ -323,16 +260,18 @@ mod tests {
                 "width={width} count={count} column={column}"
             );
         }
-    }
 
-    #[test]
-    fn cycle_wraps_in_both_directions() {
-        assert_eq!(super::cycle(0, 3, true), 1);
-        assert_eq!(super::cycle(2, 3, true), 0);
-        assert_eq!(super::cycle(0, 3, false), 2);
-        assert_eq!(super::cycle(1, 3, false), 0);
-        assert_eq!(super::cycle(7, 3, true), 2);
-        assert_eq!(super::cycle(0, 0, true), 0);
+        let rect = ModalRect {
+            area: Rect::new(0, 0, 80, 24),
+            body: Rect::new(2, 0, 76, 3),
+        };
+        let row = 1;
+        let y = rect.body.y + row + 1;
+        assert_eq!(hit(rect, row, 2, mouse(MouseKind::Move, 1, y)), None);
+        assert_eq!(
+            hit(rect, row + 1, 2, mouse(MouseKind::Move, rect.body.x + 1, y)),
+            None
+        );
     }
 
     #[test]

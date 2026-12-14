@@ -228,7 +228,7 @@ fn a_failed_reload_blocks_saving_and_a_fix_recovers() {
 
     // A mutation is applied in memory but not written while saving is blocked.
     session.send(b" ");
-    session.wait_text("Not saved: reload failed");
+    session.wait_text("Not saved: read-only");
     assert_eq!(
         std::fs::read(&path).expect("read poisoned"),
         b"POISONED_BY_ANOTHER_PROGRAM\x00\n"
