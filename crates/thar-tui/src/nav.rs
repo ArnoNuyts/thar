@@ -344,16 +344,10 @@ mod tests {
         clear_range, move_context, move_cursor, scroll, select_first, select_last, select_row,
     };
     use crate::app::App;
-    use thar_core::{TodoDate, TodoId};
+    use thar_core::TodoId;
 
     fn app(lines: &[&str]) -> App {
-        let mut app = App::new(
-            "todo.txt",
-            thar_core::todos_from_lines(lines),
-            "2026-11-15".parse::<TodoDate>().expect("valid date"),
-        );
-        app.resize(80, 10);
-        app
+        App::fixture(lines, 80, 10)
     }
 
     fn cursor_line(app: &App) -> Option<String> {

@@ -18,7 +18,7 @@
 //!   reloads.
 //!
 //! Polling and self-write timing enter through [`FileSync::poll`],
-//! [`FileSync::note_write`] and [`FileSync::flush`], so tests drive the watcher
+//! [`FileSync::flush`] and [`FileSync::apply`], so tests drive the watcher
 //! with explicit [`Instant`]s and never sleep.
 //!
 //! # Policy
@@ -41,7 +41,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
 use thar_core::ReadLimits;
-use thar_store::SaveGuard;
+use thar_store::{BackupPolicy, SaveGuard};
 use thar_tui::App;
 
 use crate::file::{parse_bytes, read_bytes};
@@ -59,11 +59,8 @@ pub const RELOAD_DEBOUNCE: Duration = Duration::from_millis(500);
 /// Matches the hook's `Date.now() - lastWriteTimeRef.current < 1000` guard.
 pub const SELF_WRITE_WINDOW: Duration = Duration::from_secs(1);
 
-/// Longest message kept from a reload failure (matches `MAX_DISPLAY_ERROR_CHARS`).
-pub const MAX_MESSAGE_CHARS: usize = 300;
-
 /// Toast shown after a successful reload, matching the Ink app.
-pub const RELOADED_MESSAGE: &str = "File reloaded";
+pub use thar_tui::app::RELOADED_MESSAGE;
 
 /// The modification stamp the watcher compares between polls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,8 +94,8 @@ pub enum ReloadOutcome {
     /// a previously failed reload can be cleared when the external fix restores
     /// the original content: the caller re-parses [`FileSync::baseline`].
     Unchanged,
-    /// The file exists but could not be read; the message is bounded and
-    /// content-free, safe to show in the action bar.
+    /// The file exists but could not be read; the message is content-free,
+    /// safe to show in the action bar.
     Unreadable(String),
 }
 
@@ -110,6 +107,7 @@ pub enum ReloadOutcome {
 pub struct FileSync {
     path: PathBuf,
     limits: ReadLimits,
+    guard: SaveGuard,
     /// The content the session last accepted (a load, a reload, or a save).
     baseline: Vec<u8>,
     /// The metadata seen at the last poll, or `None` when the file is missing.
@@ -120,8 +118,6 @@ pub struct FileSync {
     changed_at: Option<Instant>,
     /// End of the self-write suppression window.
     suppress_until: Option<Instant>,
-    /// Number of content reads that ran, for tests and the evidence doc.
-    content_reads: u64,
 }
 
 impl FileSync {
@@ -135,25 +131,28 @@ impl FileSync {
     /// and reports whether it still matches `baseline`: equal bytes are
     /// [`ReloadOutcome::Unchanged`], different bytes reload.
     #[must_use]
-    pub fn new(path: impl Into<PathBuf>, limits: ReadLimits, baseline: Vec<u8>) -> Self {
+    pub fn new(
+        path: impl Into<PathBuf>,
+        limits: ReadLimits,
+        baseline: Vec<u8>,
+        backup: BackupPolicy,
+    ) -> Self {
+        let path = path.into();
+        let guard = SaveGuard::new(path.clone(), limits, backup);
         Self {
-            path: path.into(),
+            path,
             limits,
+            guard,
             baseline,
             observed: None,
             next_poll: Instant::now(),
             changed_at: Some(Instant::now()),
             suppress_until: None,
-            content_reads: 0,
         }
     }
 
     /// Adopt bytes the caller has just read, parsed, or written.
-    ///
-    /// After a reload this is the exact content that became the in-memory list;
-    /// after a save it is the bytes written. Both make a later identical read a
-    /// no-op instead of a spurious reload.
-    pub fn adopt(&mut self, bytes: Vec<u8>) {
+    fn adopt(&mut self, bytes: Vec<u8>) {
         self.baseline = bytes;
     }
 
@@ -166,24 +165,38 @@ impl FileSync {
         &self.baseline
     }
 
-    /// Write the dirty list now through `guard` and record the outcome.
+    /// Write the dirty list now and record the outcome.
     ///
     /// On success the written bytes become the baseline and the self-write
     /// window starts after the rename. On failure the target is untouched, the
     /// app records the bounded error and stays dirty.
-    pub fn flush(&mut self, app: &mut App, guard: &mut SaveGuard, now: Instant) {
-        match guard.save(app.todos().iter(), self.baseline()) {
+    pub fn flush(&mut self, app: &mut App, now: Instant) {
+        let baseline = &self.baseline;
+        match self.guard.save(app.todos().iter(), baseline) {
             Ok(bytes) => {
-                self.saved(bytes, Instant::now());
+                self.note_write(now);
+                self.adopt(bytes);
                 app.mark_saved();
             }
             Err(error) => app.mark_save_failed(now, error.to_string()),
         }
     }
 
-    fn saved(&mut self, bytes: Vec<u8>, now: Instant) {
-        self.note_write(now);
-        self.adopt(bytes);
+    /// Flush a dirty list before quitting, then fail if it is still dirty.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the last save failed and the list is still dirty.
+    pub fn finish(&mut self, app: &mut App, now: Instant) -> io::Result<()> {
+        if app.is_dirty() {
+            self.flush(app, now);
+        }
+        if app.is_dirty() {
+            return Err(io::Error::other(
+                "unsaved changes: the last save failed; the file was left untouched",
+            ));
+        }
+        Ok(())
     }
 
     /// Record a save at `now`.
@@ -192,7 +205,7 @@ impl FileSync {
     /// own rename is not mistaken for an external change. A change that was
     /// already pending before the save is kept: the content comparison after
     /// the window decides whether it was a real external edit.
-    pub fn note_write(&mut self, now: Instant) {
+    fn note_write(&mut self, now: Instant) {
         self.suppress_until = Some(now + SELF_WRITE_WINDOW);
         self.next_poll = now + POLL_INTERVAL;
         self.observed = fs::metadata(&self.path)
@@ -243,25 +256,12 @@ impl FileSync {
         // is not retried until the metadata changes again: a rejected file must
         // not produce a toast loop.
         self.changed_at = None;
-        self.content_reads = self.content_reads.saturating_add(1);
 
         match read_bytes(&self.path, &self.limits) {
             Ok(bytes) if bytes == self.baseline => Some(ReloadOutcome::Unchanged),
             Ok(bytes) => Some(ReloadOutcome::Changed(bytes)),
-            Err(error) => Some(ReloadOutcome::Unreadable(bounded_message(
-                &error.to_string(),
-            ))),
+            Err(error) => Some(ReloadOutcome::Unreadable(error.to_string())),
         }
-    }
-
-    /// Number of content reads that ran, including no-op comparisons.
-    ///
-    /// Exposed for the data-safety tests: it proves a touched-but-unchanged
-    /// file was read and rejected by the byte compare, not merely missed by the
-    /// metadata check.
-    #[must_use]
-    pub fn content_reads(&self) -> u64 {
-        self.content_reads
     }
 
     /// Apply one poll outcome to the app: reload the list, or enter save-blocked
@@ -283,7 +283,7 @@ impl FileSync {
             ReloadOutcome::Unchanged if app.load_error().is_some() => None,
             ReloadOutcome::Unchanged => return,
             ReloadOutcome::Unreadable(message) => {
-                app.reload_failed(message);
+                app.reload_failed(message, now);
                 return;
             }
         };
@@ -292,7 +292,7 @@ impl FileSync {
         let todos = match parse_bytes(bytes, &self.limits) {
             Ok(todos) => todos,
             Err(error) => {
-                app.reload_failed(bounded_message(&error.to_string()));
+                app.reload_failed(error.to_string(), now);
                 return;
             }
         };
@@ -300,8 +300,7 @@ impl FileSync {
         if let Some(bytes) = changed {
             self.adopt(bytes);
         }
-        app.reloaded(todos);
-        app.push_toast(RELOADED_MESSAGE);
+        app.reloaded(todos, now);
     }
 
     /// Refresh the observed stamp and arm the debounce when it changed.
@@ -326,23 +325,4 @@ impl FileSync {
             Err(_) => {}
         }
     }
-}
-
-/// Bound and sanitize a message before it is stored or shown.
-///
-/// Mirrors `toBoundedDisplayMessage` in `logic/display-safety.ts`: control
-/// characters become visible `\uXXXX` escapes, an empty message becomes
-/// "Unknown error", and long messages end with `...`.
-#[must_use]
-pub fn bounded_message(text: &str) -> String {
-    let safe = thar_tui::display::sanitize_for_display(text.trim());
-    if safe.is_empty() {
-        return "Unknown error".to_owned();
-    }
-
-    let mut bounded: String = safe.chars().take(MAX_MESSAGE_CHARS).collect();
-    if safe.chars().count() > MAX_MESSAGE_CHARS {
-        bounded.push_str("...");
-    }
-    bounded
 }

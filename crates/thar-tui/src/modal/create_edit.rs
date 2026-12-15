@@ -241,7 +241,7 @@ impl Modal for TextModal {
     }
 
     fn render(&self, frame: &mut Frame, rect: ModalRect) {
-        let content = content_rect(rect.body);
+        let content = rect.content();
         if content.width == 0 || content.height == 0 {
             return;
         }
@@ -263,7 +263,7 @@ impl Modal for TextModal {
         if !self.suggestions.is_open() {
             return None;
         }
-        let content = content_rect(rect.body);
+        let content = rect.content();
         let cursor = self.editor.cursor();
         let chars = self.editor.chars();
         let available = usize::from(content.width.saturating_sub(2));
@@ -297,16 +297,6 @@ impl Modal for TextModal {
             suggestions: &self.suggestions,
         })
     }
-}
-
-/// The drawable body: the modal's body rectangle inside its side borders.
-fn content_rect(body: Rect) -> Rect {
-    Rect::new(
-        body.x.saturating_add(1),
-        body.y,
-        body.width.saturating_sub(2),
-        body.height,
-    )
 }
 
 /// Display width of one character after sanitization.
@@ -534,7 +524,6 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::layout::Rect;
-    use thar_core::{TodoDate, todos_from_lines};
 
     const NONE: KeyModifiers = KeyModifiers::NONE;
 
@@ -543,20 +532,12 @@ mod tests {
     }
 
     fn overlay_open(modal: &dyn Modal) -> bool {
-        let rect = crate::modal::geometry::resolve(
-            ratatui::layout::Rect::new(0, 0, 80, 24),
-            modal.width(),
-            modal.body_rows(),
-        );
+        let rect = crate::modal::geometry::for_modal(Rect::new(0, 0, 80, 24), modal);
         modal.suggestion_overlay(rect).is_some()
     }
 
     fn app(lines: &[&str]) -> App {
-        App::new(
-            "todo.txt",
-            todos_from_lines(lines),
-            "2026-11-15".parse::<TodoDate>().expect("valid date"),
-        )
+        App::fixture(lines, 80, 24)
     }
 
     fn type_text(modal: &mut dyn Modal, text: &str) {
@@ -696,36 +677,24 @@ mod tests {
         ));
     }
 
-    fn mouse(kind: MouseKind, x: u16, y: u16) -> MouseInput {
-        MouseInput {
-            kind,
-            x,
-            y,
-            shift: false,
-        }
-    }
-
     fn screen(modal: &dyn Modal) -> (Rect, crate::modal::ModalRect) {
         let terminal = Rect::new(0, 0, 80, 24);
-        let rect = geometry::resolve(terminal, modal.width(), modal.body_rows());
+        let rect = geometry::for_modal(terminal, modal);
         (terminal, rect)
     }
 
     /// The mouse cell inside the slice of button `index`.
     fn button_cell(modal: &dyn Modal, index: usize) -> (u16, u16) {
         let (_, rect) = screen(modal);
-        let width = rect.body.width.saturating_sub(2);
+        let content = rect.content();
         let column = if index == 0 {
             0
         } else {
-            width.saturating_sub(1)
+            content.width.saturating_sub(1)
         };
         (
-            rect.body.x.saturating_add(1).saturating_add(column),
-            rect.body
-                .y
-                .saturating_add(super::BUTTON_ROW)
-                .saturating_add(1),
+            content.x.saturating_add(column),
+            rect.body.y.saturating_add(super::BUTTON_ROW),
         )
     }
 
@@ -736,7 +705,7 @@ mod tests {
         let (terminal, rect) = screen(&*modal);
         let (x, y) = button_cell(&*modal, 1);
         assert!(matches!(
-            modal.handle_mouse(rect, mouse(MouseKind::Move, x, y)),
+            modal.handle_mouse(rect, MouseInput::at(MouseKind::Move, x, y)),
             Outcome::Continue
         ));
 
@@ -747,18 +716,15 @@ mod tests {
             .expect("draw succeeds");
         let buffer = backend.backend().buffer();
         let row: String = (rect.body.x..rect.body.x + rect.body.width)
-            .map(|x| buffer[(x, y.saturating_sub(1))].symbol())
+            .map(|x| buffer[(x, y)].symbol())
             .collect();
         // Save is the selection and Cancel is hovered, so both are active.
         assert!(row.contains("« Save »"), "{row:?}");
         assert!(row.contains("« Cancel »"), "{row:?}");
         let cancel = (rect.body.x..rect.body.x + rect.body.width)
-            .find(|x| buffer[(*x, y.saturating_sub(1))].symbol() == "C")
+            .find(|x| buffer[(*x, y)].symbol() == "C")
             .expect("Cancel label");
-        assert_eq!(
-            buffer[(cancel, y.saturating_sub(1))].style().fg,
-            Some(crate::theme::WARNING)
-        );
+        assert_eq!(buffer[(cancel, y)].style().fg, Some(crate::theme::WARNING));
     }
 
     #[test]
@@ -769,7 +735,7 @@ mod tests {
         let (_, rect) = screen(&*modal);
         let (x, y) = button_cell(&*modal, 0);
         assert_eq!(
-            actions(modal.handle_mouse(rect, mouse(MouseKind::LeftClick, x, y))),
+            actions(modal.handle_mouse(rect, MouseInput::at(MouseKind::LeftClick, x, y))),
             [Action::AddTodos(vec!["buy milk".to_owned()])]
         );
 
@@ -777,7 +743,7 @@ mod tests {
         let (_, rect) = screen(&*modal);
         let (x, y) = button_cell(&*modal, 1);
         assert!(matches!(
-            modal.handle_mouse(rect, mouse(MouseKind::LeftClick, x, y)),
+            modal.handle_mouse(rect, MouseInput::at(MouseKind::LeftClick, x, y)),
             Outcome::Close
         ));
     }
@@ -789,9 +755,9 @@ mod tests {
         type_text(&mut *modal, "buy milk");
         let (_, rect) = screen(&*modal);
         let (x, _) = button_cell(&*modal, 1);
-        let input_row = rect.body.y.saturating_add(1);
+        let input_row = rect.body.y;
         assert!(matches!(
-            modal.handle_mouse(rect, mouse(MouseKind::LeftClick, x, input_row)),
+            modal.handle_mouse(rect, MouseInput::at(MouseKind::LeftClick, x, input_row)),
             Outcome::Continue
         ));
     }
@@ -808,7 +774,7 @@ mod tests {
         let (terminal, rect) = screen(&*modal);
         let overlay = modal.suggestion_overlay(rect).expect("the popup is open");
         let popup = crate::view::suggestion::layout(&overlay, terminal).expect("popup geometry");
-        let click = mouse(MouseKind::LeftClick, popup.area.x + 1, popup.area.y + 2);
+        let click = MouseInput::at(MouseKind::LeftClick, popup.area.x + 1, popup.area.y + 1);
         assert_eq!(
             geometry::body_row(rect, click),
             Some(super::BUTTON_ROW),
@@ -1045,11 +1011,7 @@ mod tests {
         type_text(&mut *modal, "+project");
         assert_eq!(modal.body_rows(), super::BASE_ROWS);
 
-        let rect = crate::modal::geometry::resolve(
-            ratatui::layout::Rect::new(0, 0, 80, 24),
-            modal.width(),
-            modal.body_rows(),
-        );
+        let rect = crate::modal::geometry::for_modal(Rect::new(0, 0, 80, 24), &*modal);
         let overlay = modal.suggestion_overlay(rect).expect("the popup is open");
         assert_eq!(overlay.suggestions.items().len(), 20);
 

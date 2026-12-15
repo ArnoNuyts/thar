@@ -312,12 +312,7 @@ impl Modal for SetDateModal {
     fn render(&self, frame: &mut Frame, rect: ModalRect) {
         // The resolved body spans the whole box; keep one cell on each side for
         // the border the overlay draws.
-        let inner = Rect::new(
-            rect.body.x.saturating_add(1),
-            rect.body.y,
-            rect.body.width.saturating_sub(2),
-            rect.body.height,
-        );
+        let inner = rect.content();
         if self.custom {
             self.render_calendar(frame, inner);
         } else {
@@ -338,29 +333,14 @@ mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::layout::Rect;
     use std::time::Instant;
-    use thar_core::{TodoDate, todos_from_lines};
+    use thar_core::TodoDate;
 
     fn app(lines: &[&str]) -> App {
-        let mut app = App::new(
-            "todo.txt",
-            todos_from_lines(lines),
-            "2026-11-15".parse::<TodoDate>().expect("valid date"),
-        );
-        app.resize(80, 24);
-        app
+        App::fixture(lines, 80, 24)
     }
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
-    }
-
-    fn mouse(kind: MouseKind, x: u16, y: u16) -> MouseInput {
-        MouseInput {
-            kind,
-            x,
-            y,
-            shift: false,
-        }
     }
 
     fn actions(outcome: Outcome) -> Vec<Action> {
@@ -516,35 +496,31 @@ mod tests {
     fn mouse_hover_moves_and_click_applies_a_relative_row() {
         let app = app(&["task"]);
         let mut modal = SetDateModal::new(&app, DateKind::Due);
-        let rect = crate::modal::geometry::resolve(
-            Rect::new(0, 0, 80, 24),
-            modal.width(),
-            modal.body_rows(),
-        );
+        let rect = crate::modal::geometry::for_modal(Rect::new(0, 0, 80, 24), &modal);
         // Body row 2 is Next Week.
-        let x = rect.body.x + 2;
-        let y = rect.body.y + 3;
-        let outcome = modal.handle_mouse(rect, mouse(MouseKind::Move, x, y));
+        let x = rect.content().x;
+        let y = rect.body.y + 2;
+        let outcome = modal.handle_mouse(rect, MouseInput::at(MouseKind::Move, x, y));
         assert!(matches!(outcome, Outcome::Continue));
         assert_eq!(modal.selected_label(), "Next Week");
 
-        let outcome = modal.handle_mouse(rect, mouse(MouseKind::LeftClick, x, y));
+        let outcome = modal.handle_mouse(rect, MouseInput::at(MouseKind::LeftClick, x, y));
         assert_eq!(
             action_date(&actions(outcome)),
             "2026-11-22".parse::<TodoDate>().ok()
         );
 
         // A row past the options is ignored.
-        let last = rect.body.y + modal.body_rows() + 1;
+        let last = rect.body.y + modal.body_rows();
         assert!(matches!(
-            modal.handle_mouse(rect, mouse(MouseKind::LeftClick, x, last)),
+            modal.handle_mouse(rect, MouseInput::at(MouseKind::LeftClick, x, last)),
             Outcome::Continue
         ));
         // The calendar step ignores the mouse.
         modal.selected = 4;
         modal.handle_key(key(KeyCode::Enter));
         assert!(matches!(
-            modal.handle_mouse(rect, mouse(MouseKind::LeftClick, x, y)),
+            modal.handle_mouse(rect, MouseInput::at(MouseKind::LeftClick, x, y)),
             Outcome::Continue
         ));
     }

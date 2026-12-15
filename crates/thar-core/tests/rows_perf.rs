@@ -179,9 +179,8 @@ fn measure_build_rows_at_50_3k_10k() {
 
     for size in [50usize, 3_000, 10_000] {
         let lines = generated_lines(size);
-        let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         let parse_started = Instant::now();
-        let todos = todos_from_lines(&line_refs);
+        let todos = todos_from_lines(&lines);
         let parse_time = parse_started.elapsed();
 
         // The host's view build: one `toLowerCase` per field, once per load.
@@ -244,8 +243,7 @@ fn measure_build_rows_at_50_3k_10k() {
     // Also show the raw stage cost so a regression can be attributed to a
     // stage instead of "build_rows got slower".
     let lines = generated_lines(10_000);
-    let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let todos = todos_from_lines(&line_refs);
+    let todos = todos_from_lines(&lines);
     let (sort_p50, _) = measure(40, || {
         black_box(sort_by_importance(&todos, today));
     });

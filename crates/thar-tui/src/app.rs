@@ -45,7 +45,7 @@ use thar_core::{
     Priority, Recurrence, Todo, TodoDate, TodoId, TodoInputError, js_trim, validate_default_batch,
 };
 
-use crate::display::sanitize_for_display;
+use crate::display::{bounded_message, sanitize_for_display};
 use crate::entry::TodoEntry;
 use crate::event::MouseInput;
 use crate::history::History;
@@ -70,6 +70,9 @@ pub const SAVE_RETRY: Duration = Duration::from_secs(1);
 /// Toast shown when a mutation is applied in memory while saving is blocked
 /// after a failed reload.
 pub const NOT_SAVED_MESSAGE: &str = "Not saved: read-only";
+
+/// Toast shown after a successful file reload.
+pub const RELOADED_MESSAGE: &str = "File reloaded";
 
 /// How long a toast stays visible, matching `ToasterProvider`.
 pub const TOAST_DURATION: Duration = Duration::from_millis(2_000);
@@ -397,12 +400,6 @@ impl App {
         self.width
     }
 
-    /// Terminal height, updated on every draw/resize.
-    #[must_use]
-    pub fn height(&self) -> u16 {
-        self.height
-    }
-
     /// Record the pointer at a 0-based screen cell.
     ///
     /// Motion and left clicks call this; a wheel event leaves the pointer
@@ -558,6 +555,19 @@ impl App {
         crate::nav::reflow(self);
     }
 
+    /// Build a fixture app for tests.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn fixture(lines: &[&str], width: u16, height: u16) -> Self {
+        let mut app = Self::new(
+            "todo.txt",
+            thar_core::todos_from_lines(lines),
+            "2026-11-15".parse::<TodoDate>().expect("valid date"),
+        );
+        app.resize(width, height);
+        app
+    }
+
     /// Apply a successful file reload: replace the list and leave the
     /// save-blocked recovery state.
     ///
@@ -565,22 +575,22 @@ impl App {
     /// the save error; the external file wins over unsaved in-memory edits.
     /// Clearing `load_error` re-enables writes through [`App::writable`], which
     /// is the Ink app's recovery path after a fixed file.
-    pub fn reloaded(&mut self, todos: Vec<Todo>) {
+    pub fn reloaded(&mut self, todos: Vec<Todo>, now: Instant) {
         self.set_todos(todos);
         self.load_error = None;
+        self.push_toast_at(RELOADED_MESSAGE, now);
     }
 
     /// Record a failed file reload.
     ///
     /// The last good list stays in memory, but it must not be written: the
     /// pending save is cancelled and [`App::writable`] turns false until a
-    /// later reload succeeds. The message is already bounded by the caller and
-    /// is shown as one toast.
-    pub fn reload_failed(&mut self, message: impl Into<String>) {
-        let message = message.into();
+    /// later reload succeeds. The message is bounded and shown as one toast.
+    pub fn reload_failed(&mut self, message: impl Into<String>, now: Instant) {
+        let message = bounded_message(&message.into());
         self.load_error = Some(message.clone());
         self.save = SaveState::Clean;
-        self.push_toast(message);
+        self.push_toast_at(message, now);
     }
 
     /// Current terminal size and rows.
@@ -830,7 +840,7 @@ impl App {
         }
         self.width = width;
         self.height = height;
-        self.modals.resize(width, height);
+        self.modals.resize(width);
         crate::nav::reflow(self);
     }
 
@@ -1262,13 +1272,14 @@ impl App {
     /// The host only performs the clipboard write; this method owns the toast
     /// text for a single todo, a batch, and a failure.
     pub fn copy_finished(&mut self, count: usize, result: Result<(), String>) {
-        match result {
-            Ok(()) => self.push_toast(match count {
+        let message = match result {
+            Ok(()) => match count {
                 1 => "Todo copied".to_owned(),
                 count => format!("{count} todos copied"),
-            }),
-            Err(error) => self.push_toast(format!("Copy failed: {error}")),
-        }
+            },
+            Err(error) => format!("Copy failed: {error}"),
+        };
+        self.push_toast(bounded_message(&message));
     }
 
     /// Record the outcome of a clipboard read.
@@ -1279,7 +1290,9 @@ impl App {
     pub fn paste_finished(&mut self, result: Result<String, String>, now: Instant) {
         match result {
             Ok(text) => self.receive_clipboard(&text, now),
-            Err(error) => self.push_toast_at(format!("Paste failed: {error}"), now),
+            Err(error) => {
+                self.push_toast_at(bounded_message(&format!("Paste failed: {error}")), now)
+            }
         }
     }
 
@@ -1291,7 +1304,9 @@ impl App {
     pub fn archive_finished(&mut self, ids: &[TodoId], result: Result<(), String>, now: Instant) {
         match result {
             Ok(()) => self.remove_ids(ids, now),
-            Err(error) => self.push_toast_at(format!("Archive failed: {error}"), now),
+            Err(error) => {
+                self.push_toast_at(bounded_message(&format!("Archive failed: {error}")), now);
+            }
         }
     }
 
@@ -1332,7 +1347,7 @@ impl App {
     /// The toast is shown once per distinct message; a retrying save on the
     /// same error does not spam the action bar.
     pub fn mark_save_failed(&mut self, now: Instant, message: impl Into<String>) {
-        let message = message.into();
+        let message = bounded_message(&message.into());
         let changed = self.save_error() != Some(message.as_str());
         self.save = SaveState::Retrying {
             at: now + SAVE_RETRY,
@@ -1362,11 +1377,7 @@ impl App {
         let Some(modal) = self.modals.top_mut() else {
             return false;
         };
-        let rect = modal::geometry::resolve(
-            Rect::new(0, 0, self.width, self.height),
-            modal.width(),
-            modal.body_rows(),
-        );
+        let rect = modal::geometry::for_modal(Rect::new(0, 0, self.width, self.height), modal);
         let outcome = modal.handle_mouse(rect, mouse);
         self.apply_outcome(outcome, now);
         true
@@ -1536,11 +1547,7 @@ mod tests {
     }
 
     fn app(lines: &[&str]) -> App {
-        App::new(
-            "todo.txt",
-            thar_core::todos_from_lines(lines),
-            "2026-11-15".parse::<TodoDate>().expect("valid date"),
-        )
+        App::fixture(lines, 80, 24)
     }
 
     fn enter() -> KeyEvent {
@@ -2048,7 +2055,7 @@ mod tests {
     #[test]
     fn recovery_does_not_hide_unsaved_edits() {
         let mut app = app(&["a"]);
-        app.reload_failed("gone");
+        app.reload_failed("gone", now());
         app.add_todos(&["b".to_owned()], now()).expect("added");
         assert_eq!(app.todos().len(), 2, "the edit is still in memory");
         assert!(
@@ -2060,7 +2067,7 @@ mod tests {
         // recovery path re-parses the baseline instead of trusting the edited
         // in-memory list.
         let baseline = thar_core::todos_from_lines(&["a"]);
-        app.reloaded(baseline);
+        app.reloaded(baseline, now());
 
         assert!(app.load_error().is_none());
         assert!(

@@ -21,6 +21,8 @@ pub mod clipboard;
 pub mod file;
 pub mod sync;
 pub mod terminal;
+#[cfg(any(windows, test))]
+mod win_input;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -86,18 +88,7 @@ fn run_editor(file: std::path::PathBuf, backup: thar_store::BackupPolicy) -> Exi
         }
     };
 
-    // The Ink app creates a missing todo file during startup; the loader
-    // repeats the exclusive create if the file vanishes before its read.
-    if let Err(error) = thar_store::ensure_file(&file) {
-        eprintln!("thar-rs: cannot create the todo file: {error}");
-        return ExitCode::from(1);
-    }
-
-    let LoadedFile {
-        todos,
-        limits,
-        bytes,
-    } = match load_with_limits(&file, &limits) {
+    let LoadedFile { todos, bytes } = match load_with_limits(&file, &limits) {
         Ok(loaded) => loaded,
         Err(error) => {
             // Every remaining load failure is exit 1; the environment check
@@ -106,12 +97,11 @@ fn run_editor(file: std::path::PathBuf, backup: thar_store::BackupPolicy) -> Exi
             return ExitCode::from(1);
         }
     };
-    let sync = crate::sync::FileSync::new(&file, limits, bytes);
+    let sync = crate::sync::FileSync::new(file.clone(), limits, bytes, backup);
 
     let today = today_local();
-    let mut app = thar_tui::App::new(file.clone(), todos, today);
-    let mut guard = thar_store::SaveGuard::new(file, limits, backup);
-    match run_tui(&mut app, &mut guard, sync) {
+    let mut app = thar_tui::App::new(file, todos, today);
+    match run_tui(&mut app, sync) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("thar-rs: {error}");

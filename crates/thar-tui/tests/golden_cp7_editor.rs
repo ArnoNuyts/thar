@@ -13,7 +13,6 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Color, Modifier};
-use thar_core::{TodoDate, todos_from_lines};
 use thar_tui::{App, ModalId, view};
 
 const FIXTURE: &[&str] = &[
@@ -24,11 +23,7 @@ const FIXTURE: &[&str] = &[
 ];
 
 fn app(lines: &[&str], query: &str) -> App {
-    let mut app = App::new(
-        "todo.txt",
-        todos_from_lines(lines),
-        "2026-11-15".parse::<TodoDate>().expect("valid date"),
-    );
+    let mut app = App::fixture(lines, 80, 24);
     app.set_query(query);
     app
 }

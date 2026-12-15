@@ -138,12 +138,7 @@ impl Modal for SetPriorityModal {
         let base = Style::default()
             .fg(theme::FOREGROUND)
             .bg(theme::MODAL_BACKGROUND);
-        let inner = Rect::new(
-            rect.body.x.saturating_add(1),
-            rect.body.y,
-            rect.body.width.saturating_sub(2),
-            rect.body.height,
-        );
+        let inner = rect.content();
         for index in 0..self.options.len() {
             let y = inner
                 .y
@@ -183,16 +178,10 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use thar_core::{Priority, TodoDate, todos_from_lines};
+    use thar_core::Priority;
 
     fn app(lines: &[&str]) -> App {
-        let mut app = App::new(
-            "todo.txt",
-            todos_from_lines(lines),
-            "2026-11-15".parse::<TodoDate>().expect("valid date"),
-        );
-        app.resize(80, 24);
-        app
+        App::fixture(lines, 80, 24)
     }
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -291,36 +280,17 @@ mod tests {
         let app = app(&["task"]);
         let ids = vec![app.todos()[0].id];
         let mut modal = SetPriorityModal::new(&app);
-        let rect = crate::modal::geometry::resolve(
-            ratatui::layout::Rect::new(0, 0, 80, 24),
-            modal.width(),
-            modal.body_rows(),
-        );
-        let x = rect.body.x + 1;
-        let y = rect.body.y + 3; // body row 2 -> C
+        let rect =
+            crate::modal::geometry::for_modal(ratatui::layout::Rect::new(0, 0, 80, 24), &modal);
+        let x = rect.content().x;
+        let y = rect.body.y + 2; // body row 2 -> C
         assert!(matches!(
-            modal.handle_mouse(
-                rect,
-                MouseInput {
-                    kind: MouseKind::Move,
-                    x,
-                    y,
-                    shift: false
-                }
-            ),
+            modal.handle_mouse(rect, MouseInput::at(MouseKind::Move, x, y)),
             Outcome::Continue
         ));
         assert_eq!(modal.selected, 2);
         assert_eq!(
-            actions(modal.handle_mouse(
-                rect,
-                MouseInput {
-                    kind: MouseKind::LeftClick,
-                    x,
-                    y,
-                    shift: false
-                }
-            )),
+            actions(modal.handle_mouse(rect, MouseInput::at(MouseKind::LeftClick, x, y))),
             vec![Action::SetPriority {
                 ids,
                 priority: Some(Priority::new('C').unwrap())

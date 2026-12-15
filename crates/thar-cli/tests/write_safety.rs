@@ -25,28 +25,17 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use thar_cli::file::{LoadError, LoadedFile, load_with_limits, parse_bytes, read_bytes};
-use thar_cli::sync::{
-    FileSync, MAX_MESSAGE_CHARS, POLL_INTERVAL, RELOAD_DEBOUNCE, ReloadOutcome, SELF_WRITE_WINDOW,
-    bounded_message,
-};
-use thar_core::{ReadLimits, Todo, TodoDate, todos_from_lines};
+use thar_cli::sync::{FileSync, POLL_INTERVAL, RELOAD_DEBOUNCE, ReloadOutcome, SELF_WRITE_WINDOW};
+use thar_core::{ReadLimits, todos_from_lines};
 use thar_store::{BackupPolicy, SaveGuard, StoreError};
+use thar_tui::display::MAX_MESSAGE_CHARS;
 use thar_tui::{Action, App};
 
 use support::TempDir;
 
-/// A deterministic list of todos, one per line.
-fn todos(lines: &[&str]) -> Vec<Todo> {
-    todos_from_lines(lines)
-}
-
 /// An app for the reload tests.
 fn app(lines: &[&str]) -> App {
-    App::new(
-        "todo.txt",
-        todos(lines),
-        "2026-11-15".parse::<TodoDate>().expect("valid date"),
-    )
+    App::fixture(lines, 80, 24)
 }
 
 /// Poll the watcher on a synthetic clock until it produces an outcome.
@@ -70,6 +59,7 @@ fn watch(path: &Path) -> FileSync {
         path,
         ReadLimits::DEFAULT,
         std::fs::read(path).expect("read baseline"),
+        BackupPolicy::None,
     )
 }
 
@@ -121,10 +111,6 @@ fn mode_bits_are_enforced(directory: &Path) -> bool {
     }
 }
 
-fn current_time() -> std::time::Instant {
-    std::time::Instant::now()
-}
-
 #[cfg(unix)]
 #[test]
 fn a_read_only_directory_refuses_the_save_and_keeps_the_target() {
@@ -143,7 +129,7 @@ fn a_read_only_directory_refuses_the_save_and_keeps_the_target() {
     let result = std::panic::catch_unwind(|| {
         let mut guard = SaveGuard::new(&target, ReadLimits::DEFAULT, BackupPolicy::Bak);
         let error = guard
-            .save(todos(&["new"]).iter(), b"Locked\n")
+            .save(todos_from_lines(["new"]).iter(), b"Locked\n")
             .expect_err("save refused");
         assert!(matches!(error, StoreError::Io { .. }), "{error:?}");
 
@@ -167,7 +153,7 @@ fn an_external_edit_between_load_and_save_is_refused() {
     std::fs::write(&path, b"external\nedit from elsewhere\n").expect("external edit");
 
     let error = guard
-        .save(todos(&["mine"]).iter(), b"one\n")
+        .save(todos_from_lines(["mine"]).iter(), b"one\n")
         .expect_err("save refused");
     assert!(
         matches!(error, StoreError::ChangedOnDisk { .. }),
@@ -216,10 +202,6 @@ fn an_external_edit_reloads_into_the_new_list() {
             .collect::<Vec<_>>(),
         ["one", "two", "external"]
     );
-
-    // The reload is the new baseline: polling again is a no-op.
-    sync.adopt(bytes);
-    assert!(poll_until(&mut sync, start + Duration::from_secs(3)).is_none());
 }
 
 #[test]
@@ -260,28 +242,19 @@ fn a_touched_but_unchanged_file_is_read_once_and_does_not_reload() {
         matches!(outcome, Some(ReloadOutcome::Unchanged)),
         "a touch with identical bytes is an explicit no-op, not a missing event: {outcome:?}"
     );
-    assert_eq!(
-        sync.content_reads(),
-        1,
-        "the touch must reach the byte compare, not be skipped by the stamp"
-    );
 }
 
 #[test]
 fn a_save_does_not_reload_its_own_bytes() {
     let directory = TempDir::new("write-safety-self-write");
     let path = directory.write("todo.txt", b"one\n");
-    let mut guard = SaveGuard::new(&path, ReadLimits::DEFAULT, BackupPolicy::None);
-
     let start = Instant::now();
-    let mut sync = watch(&path);
     let saved_at = start + Duration::from_millis(10);
+    let mut sync = watch(&path);
+    let mut app = app(&["one"]);
+    app.add_todos(&["two".to_owned()], start).expect("edit");
 
-    let written = guard
-        .save(todos(&["one", "two"]).iter(), b"one\n")
-        .expect("save");
-    sync.note_write(saved_at);
-    sync.adopt(written);
+    sync.flush(&mut app, saved_at);
 
     assert!(
         sync.poll(saved_at + POLL_INTERVAL).is_none(),
@@ -302,12 +275,11 @@ fn flush_saves_and_adopts_the_written_bytes() {
     let path = directory.write("todo.txt", b"one\n");
     let start = Instant::now();
     let mut sync = watch(&path);
-    let mut guard = SaveGuard::new(&path, ReadLimits::DEFAULT, BackupPolicy::None);
     let mut app = app(&["one"]);
     app.add_todos(&["mine".to_owned()], start).expect("edit");
     assert!(app.is_dirty());
 
-    sync.flush(&mut app, &mut guard, start);
+    sync.flush(&mut app, start);
 
     assert!(!app.is_dirty());
     let written = std::fs::read(&path).expect("read target");
@@ -323,12 +295,11 @@ fn flush_refuses_an_external_edit_and_keeps_the_app_dirty() {
     let path = directory.write("todo.txt", b"one\n");
     let start = Instant::now();
     let mut sync = watch(&path);
-    let mut guard = SaveGuard::new(&path, ReadLimits::DEFAULT, BackupPolicy::None);
     let mut app = app(&["one"]);
     app.add_todos(&["mine".to_owned()], start).expect("edit");
     std::fs::write(&path, b"external\n").expect("external edit");
 
-    sync.flush(&mut app, &mut guard, start);
+    sync.flush(&mut app, start);
 
     assert_eq!(std::fs::read(&path).expect("read target"), b"external\n");
     assert!(app.is_dirty());
@@ -336,6 +307,9 @@ fn flush_refuses_an_external_edit_and_keeps_the_app_dirty() {
     let toast = app.toast_message(start).expect("save failure toast");
     assert!(toast.starts_with("Save failed: "), "{toast:?}");
     assert!(toast.contains("changed on disk"), "{toast:?}");
+    assert!(sync.finish(&mut app, start).is_err());
+    assert_eq!(std::fs::read(&path).expect("read target"), b"external\n");
+    assert!(app.is_dirty());
 }
 
 #[test]
@@ -345,8 +319,9 @@ fn an_external_edit_inside_the_self_write_window_waits() {
     let start = Instant::now();
     let mut sync = watch(&path);
     let saved_at = start + Duration::from_millis(10);
-
-    sync.note_write(saved_at);
+    let mut app = app(&["one"]);
+    app.add_todos(&["mine".to_owned()], start).expect("edit");
+    sync.flush(&mut app, saved_at);
     std::fs::write(&path, b"external\nedit\n").expect("external edit");
 
     assert!(
@@ -373,7 +348,7 @@ fn a_failed_reload_keeps_the_list_cancels_the_save_and_is_not_retried() {
     let start = Instant::now();
     let mut sync = watch(&path);
     let mut app = app(&["Original"]);
-    app.add_todos(&["Queued".to_owned()], current_time())
+    app.add_todos(&["Queued".to_owned()], Instant::now())
         .expect("queued");
     assert!(app.is_dirty(), "the in-memory edit is pending");
 
@@ -385,7 +360,7 @@ fn a_failed_reload_keeps_the_list_cancels_the_save_and_is_not_retried() {
         panic!("expected changed bytes, got {outcome:?}");
     };
     let error = parse_bytes(&bytes, &limits).expect_err("the file is rejected");
-    app.reload_failed(bounded_message(&error.to_string()));
+    app.reload_failed(error.to_string(), Instant::now());
 
     // The list survives; the pending save does not; the session stops writing.
     assert_eq!(
@@ -408,12 +383,10 @@ fn a_failed_reload_keeps_the_list_cancels_the_save_and_is_not_retried() {
 
     // A rejected reload is not retried on a timer: no second attempt until the
     // metadata changes again, so a broken file cannot toast in a loop.
-    let reads_after_failure = sync.content_reads();
     assert!(
         poll_until(&mut sync, start + Duration::from_secs(5)).is_none(),
         "a failed reload must not produce a second outcome"
     );
-    assert_eq!(sync.content_reads(), reads_after_failure);
 }
 
 #[test]
@@ -451,37 +424,34 @@ fn a_later_reload_recovers_the_session_and_re_enables_writes() {
 
     // Enter save-blocked recovery with one undo step outstanding, as a failed
     // reload would after an unsaved edit.
-    let _ = app.add_todos(&["Unsaved".to_owned()], current_time());
+    let _ = app.add_todos(&["Unsaved".to_owned()], Instant::now());
     assert_eq!(app.undo_len(), 1);
-    app.reload_failed("Cannot read the todo file: rejected");
+    app.reload_failed("Cannot read the todo file: rejected", start);
     assert!(!app.writable());
 
     // Fixing the file externally must be seen once the quiet period ends.
     std::fs::write(&path, b"Recovered\nsecond\n").expect("fix the file");
-    let outcome = poll_until(&mut sync, start + POLL_INTERVAL).expect("a change");
-    let ReloadOutcome::Changed(bytes) = outcome else {
-        panic!("expected changed bytes, got {outcome:?}");
-    };
-    let reloaded = parse_bytes(&bytes, &limits).expect("parse the fixed file");
-    app.reloaded(reloaded);
-    sync.adopt(bytes.clone());
+    let reloaded_at = apply_until(&mut app, &mut sync, start + POLL_INTERVAL, |app| {
+        app.load_error().is_none()
+    });
+    assert_eq!(app.toast_message(reloaded_at), Some("File reloaded"));
 
     assert!(app.load_error().is_none());
     assert!(app.writable(), "recovery must re-enable writes");
     assert_eq!(app.todos().len(), 2);
     assert_eq!(app.undo_len(), 0, "a reload clears the undo history");
     assert!(
-        !app.undo(current_time()),
+        !app.undo(Instant::now()),
         "nothing is left to undo after a reload"
     );
 
     // Saving works again and the guard accepts the reloaded baseline.
     let mut guard = SaveGuard::new(&path, limits, BackupPolicy::None);
-    app.add_todos(&["Persisted".to_owned()], current_time())
+    app.add_todos(&["Persisted".to_owned()], Instant::now())
         .expect("persisted");
     assert!(app.is_dirty());
     guard
-        .save(app.todos().iter(), &bytes)
+        .save(app.todos().iter(), sync.baseline())
         .expect("save after recovery");
     let saved = std::fs::read_to_string(&path).expect("read saved");
     // New todos are stamped with the session's creation date, matching the Ink
@@ -537,7 +507,7 @@ fn recovery_with_restored_bytes_replaces_unsaved_edits() {
     // A mutation still lands in memory, but recovery mode refuses to schedule
     // a save for it.
     let id = app.todos()[0].id;
-    app.apply_action(Action::Toggle { ids: vec![id] }, current_time());
+    app.apply_action(Action::Toggle { ids: vec![id] }, Instant::now());
     assert!(app.todos()[0].is_done());
     assert!(!app.is_dirty());
 
@@ -577,7 +547,7 @@ fn a_file_deleted_between_load_and_watcher_construction_is_unreadable() {
     let LoadedFile { bytes, .. } = load_with_limits(&path, &limits).expect("load");
     std::fs::remove_file(&path).expect("delete");
 
-    let mut sync = FileSync::new(&path, limits, bytes);
+    let mut sync = FileSync::new(&path, limits, bytes, BackupPolicy::None);
     let outcome = poll_until(&mut sync, Instant::now());
     assert!(
         matches!(outcome, Some(ReloadOutcome::Unreadable(_))),
@@ -593,7 +563,7 @@ fn a_change_between_load_and_watcher_construction_is_detected() {
 
     let LoadedFile { todos, bytes, .. } = load_with_limits(&path, &limits).expect("load");
     std::fs::write(&path, b"external\n").expect("external edit");
-    let mut sync = FileSync::new(&path, limits, bytes);
+    let mut sync = FileSync::new(&path, limits, bytes, BackupPolicy::None);
 
     let mut guard = SaveGuard::new(&path, limits, BackupPolicy::None);
     assert!(

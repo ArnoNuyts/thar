@@ -26,21 +26,31 @@ pub enum MouseKind {
     Move,
 }
 
-/// A mouse event in 1-based terminal coordinates.
-///
-/// Crossterm reports 0-based cells, so the host adds one before building this
-/// value. Input converts it once at the boundary; modal geometry consumes the
-/// 1-based cells directly.
+/// A mouse event in 0-based terminal cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MouseInput {
     /// Event kind.
     pub kind: MouseKind,
-    /// 1-based column.
+    /// 0-based column.
     pub x: u16,
-    /// 1-based row.
+    /// 0-based row.
     pub y: u16,
     /// Shift modifier (shift-click extends the range).
     pub shift: bool,
+}
+
+#[cfg(test)]
+impl MouseInput {
+    /// A mouse event without modifiers.
+    #[must_use]
+    pub fn at(kind: MouseKind, x: u16, y: u16) -> Self {
+        Self {
+            kind,
+            x,
+            y,
+            shift: false,
+        }
+    }
 }
 
 /// A pending click, used for the double-click window.
@@ -52,9 +62,9 @@ pub struct MouseInput {
 pub struct LastClick {
     /// Clicked todo id, or `None` when the click did not land on a todo row.
     pub todo_id: Option<TodoId>,
-    /// 1-based column.
+    /// 0-based column.
     pub x: u16,
-    /// 1-based row.
+    /// 0-based row.
     pub y: u16,
     /// Arrival time.
     pub at: Instant,

@@ -241,7 +241,7 @@ pub trait Modal {
         Outcome::Continue
     }
     /// Keep the screen's geometry in step with a terminal resize.
-    fn resize(&mut self, _width: u16, _height: u16) {}
+    fn resize(&mut self, _width: u16) {}
     /// Draw the body into the rectangle resolved by [`geometry::resolve`].
     fn render(&self, frame: &mut Frame, rect: ModalRect);
 }
@@ -297,25 +297,19 @@ impl Stack {
     }
 
     /// Forward a terminal resize to the active modal, if any.
-    pub fn resize(&mut self, width: u16, height: u16) {
+    pub fn resize(&mut self, width: u16) {
         if let Some(modal) = self.active.as_deref_mut() {
-            modal.resize(width, height);
+            modal.resize(width);
         }
     }
 }
 
 impl fmt::Debug for Stack {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.active.as_ref() {
-            Some(modal) => formatter
-                .debug_struct("Stack")
-                .field("active", &modal.id())
-                .finish(),
-            None => formatter
-                .debug_struct("Stack")
-                .field("active", &None::<ModalId>)
-                .finish(),
-        }
+        formatter
+            .debug_struct("Stack")
+            .field("active", &self.active.as_ref().map(|modal| modal.id()))
+            .finish()
     }
 }
 

@@ -2,7 +2,7 @@
 //!
 //! The Ink modal is a 50%-wide (or fixed-width) box with three chrome rows
 //! above the body (outer padding, title, body padding) and two below. Mouse
-//! coordinates are the 1-based terminal cells of [`MouseInput`].
+//! coordinates are the 0-based terminal cells of [`MouseInput`].
 //!
 //! The functions here are pure and independent of the active screen, so a
 //! screen's mouse test and the renderer read the same rectangle.
@@ -10,6 +10,7 @@
 use ratatui::layout::Rect;
 
 use crate::event::MouseInput;
+use crate::modal::Modal;
 
 /// Rows above the body: outer padding, the title row, and body padding.
 pub const TOP_CHROME: u16 = 3;
@@ -51,7 +52,30 @@ pub struct ModalRect {
     pub body: Rect,
 }
 
-/// Resolve a centred modal rectangle inside `terminal`.
+impl ModalRect {
+    /// The drawable content area inside the body's side padding.
+    #[must_use]
+    pub fn content(&self) -> Rect {
+        Rect::new(
+            self.body.x.saturating_add(1),
+            self.body.y,
+            self.body.width.saturating_sub(2),
+            self.body.height,
+        )
+    }
+}
+
+/// Usable text width inside a modal box.
+///
+/// The box keeps one outer padding column on each side, the accent-bar column,
+/// and one content-padding column on each side, so the text is five columns
+/// narrower than the box.
+#[must_use]
+pub fn content_width(width: ModalWidth, terminal_width: u16) -> u16 {
+    width.resolve(terminal_width).saturating_sub(5)
+}
+
+/// Resolve the centred modal rectangle inside `terminal`.
 #[must_use]
 pub fn resolve(terminal: Rect, width: ModalWidth, body_rows: u16) -> ModalRect {
     let modal_width = width.resolve(terminal.width).min(terminal.width.max(1));
@@ -87,30 +111,37 @@ pub fn resolve(terminal: Rect, width: ModalWidth, body_rows: u16) -> ModalRect {
     ModalRect { area, body }
 }
 
-/// Body-relative row for a 1-based mouse row, if it lands on a body row.
+/// Resolve the centred modal rectangle for `modal` inside `area`.
 #[must_use]
-pub fn body_row(rect: ModalRect, mouse: MouseInput) -> Option<u16> {
-    let y = mouse.y.checked_sub(1)?;
-    let start = rect.body.y;
-    let end = rect.body.y.saturating_add(rect.body.height);
-    (start..end).contains(&y).then_some(y.saturating_sub(start))
+pub fn for_modal(area: Rect, modal: &dyn Modal) -> ModalRect {
+    resolve(area, modal.width(), modal.body_rows())
 }
 
-/// Body-relative zero-based column for a 1-based mouse column.
+/// Body-relative row for a 0-based mouse row, if it lands on a body row.
+#[must_use]
+pub fn body_row(rect: ModalRect, mouse: MouseInput) -> Option<u16> {
+    let start = rect.body.y;
+    let end = rect.body.y.saturating_add(rect.body.height);
+    (start..end)
+        .contains(&mouse.y)
+        .then_some(mouse.y.saturating_sub(start))
+}
+
+/// Body-relative column for a 0-based mouse column.
 #[must_use]
 pub fn body_column(rect: ModalRect, mouse: MouseInput) -> Option<u16> {
-    let x = mouse.x.checked_sub(1)?;
     let start = rect.body.x;
     let end = rect.body.x.saturating_add(rect.body.width);
-    (start..end).contains(&x).then_some(x.saturating_sub(start))
+    (start..end)
+        .contains(&mouse.x)
+        .then_some(mouse.x.saturating_sub(start))
 }
 
 /// True when the mouse is inside the modal box.
 #[must_use]
 pub fn contains(rect: ModalRect, mouse: MouseInput) -> bool {
-    let x = mouse.x.saturating_sub(1);
-    let y = mouse.y.saturating_sub(1);
-    rect.area.contains(ratatui::layout::Position::new(x, y))
+    rect.area
+        .contains(ratatui::layout::Position::new(mouse.x, mouse.y))
 }
 
 #[cfg(test)]
@@ -118,15 +149,6 @@ mod tests {
     use super::{ModalWidth, TOP_CHROME, body_column, body_row, resolve};
     use crate::event::{MouseInput, MouseKind};
     use ratatui::layout::Rect;
-
-    fn mouse(x: u16, y: u16) -> MouseInput {
-        MouseInput {
-            kind: MouseKind::LeftClick,
-            x,
-            y,
-            shift: false,
-        }
-    }
 
     #[test]
     fn percent_widths_and_centring_match_the_ink_box() {
@@ -152,11 +174,14 @@ mod tests {
     }
 
     #[test]
-    fn body_hit_testing_uses_one_based_coordinates() {
+    fn body_hit_testing_uses_zero_based_coordinates() {
         let rect = resolve(Rect::new(0, 0, 100, 30), ModalWidth::Percent(50), 6);
-        let first = mouse(rect.body.x + 1, rect.body.y + 1);
+        let first = MouseInput::at(MouseKind::LeftClick, rect.body.x, rect.body.y);
         assert_eq!(body_row(rect, first), Some(0));
         assert_eq!(body_column(rect, first), Some(0));
-        assert_eq!(body_row(rect, mouse(1, 1)), None);
+        assert_eq!(
+            body_row(rect, MouseInput::at(MouseKind::LeftClick, 0, 0)),
+            None
+        );
     }
 }

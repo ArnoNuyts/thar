@@ -7,7 +7,6 @@
 use std::time::Instant;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use thar_core::{TodoDate, todos_from_lines};
 use thar_tui::App;
 use thar_tui::input::{self, Command, NO_UPDATE_MESSAGE, command_for_key};
 use thar_tui::modal::{ModalId, UpdateModel};
@@ -25,13 +24,7 @@ fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
 }
 
 fn app(lines: &[&str]) -> App {
-    let mut app = App::new(
-        "todo.txt",
-        todos_from_lines(lines),
-        "2026-11-15".parse::<TodoDate>().expect("valid date"),
-    );
-    app.resize(80, 10);
-    app
+    App::fixture(lines, 80, 10)
 }
 
 #[test]

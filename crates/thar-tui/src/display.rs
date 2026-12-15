@@ -15,6 +15,28 @@ use std::fmt::Write as _;
 
 use thar_core::is_rejected_control;
 
+/// Longest message kept from a host or file failure.
+pub const MAX_MESSAGE_CHARS: usize = 300;
+
+/// Sanitize and bound a message before it is stored or shown.
+///
+/// Mirrors `toBoundedDisplayMessage` in `logic/display-safety.ts`: control
+/// characters become visible `\uXXXX` escapes, an empty message becomes
+/// "Unknown error", and long messages end with `...`.
+#[must_use]
+pub fn bounded_message(text: &str) -> String {
+    let safe = sanitize_for_display(text.trim());
+    if safe.is_empty() {
+        return "Unknown error".to_owned();
+    }
+
+    let mut bounded: String = safe.chars().take(MAX_MESSAGE_CHARS).collect();
+    if safe.chars().count() > MAX_MESSAGE_CHARS {
+        bounded.push_str("...");
+    }
+    bounded
+}
+
 /// Escape control characters so terminal output can only show text.
 ///
 /// Tab is preserved because [`is_rejected_control`] treats it as safe.

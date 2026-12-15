@@ -12,7 +12,7 @@
 
 use std::time::Instant;
 
-use thar_core::{TodoDate, TodoId, todos_from_lines};
+use thar_core::TodoId;
 use thar_tui::App;
 
 /// Generous wall-clock budget for one search keystroke over 10k selected todos.
@@ -26,12 +26,7 @@ const BUDGET: std::time::Duration = std::time::Duration::from_millis(250);
 fn ten_thousand_selected_todos_search_once_under_budget() {
     let lines: Vec<String> = (0..10_000).map(|index| format!("todo {index}")).collect();
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let mut app = App::new(
-        "todo.txt",
-        todos_from_lines(&lines),
-        "2026-11-15".parse::<TodoDate>().expect("valid date"),
-    );
-    app.resize(80, 24);
+    let mut app = App::fixture(&lines, 80, 24);
     app.set_range((0..10_000).map(TodoId::new).collect());
 
     let start = Instant::now();

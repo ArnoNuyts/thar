@@ -13,16 +13,10 @@
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::style::{Color, Modifier};
-use thar_core::{TodoDate, todos_from_lines};
 use thar_tui::{App, view};
 
-/// Parse a fixture with load-order ids.
 fn app(lines: &[&str]) -> App {
-    App::new(
-        "todo.txt",
-        todos_from_lines(lines),
-        "2026-11-15".parse::<TodoDate>().expect("valid date"),
-    )
+    App::fixture(lines, 80, 24)
 }
 
 fn draw(app: &App, width: u16, height: u16) -> TestBackend {

@@ -82,13 +82,20 @@ fn a_missing_file_is_created_and_reloaded_as_empty() {
 }
 
 #[test]
-fn a_missing_file_that_cannot_be_created_is_a_read_error() {
+fn a_missing_file_that_cannot_be_created_is_a_create_error() {
     let dir = TempDir::new("missing-parent");
     let path = dir.join("absent").join("todo.txt");
 
     match load_default(&path) {
-        Err(LoadError::Io(_)) => {}
-        other => panic!("expected a read error, got {other:?}"),
+        Err(error @ LoadError::Create(_)) => {
+            assert!(
+                error
+                    .to_string()
+                    .starts_with("Cannot create the todo file: "),
+                "{error}"
+            );
+        }
+        other => panic!("expected a create error, got {other:?}"),
     }
     assert!(!dir.join("absent").exists());
 }

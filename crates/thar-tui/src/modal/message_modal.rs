@@ -11,15 +11,11 @@ use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
 
 use crate::modal::ModalWidth;
-use crate::modal::geometry::ModalRect;
+use crate::modal::geometry::{self, ModalRect};
 
 /// Usable text width inside a modal box.
-///
-/// The box keeps one outer padding column on each side, the accent-bar column,
-/// and one content-padding column on each side, so the text is five columns
-/// narrower than the box.
 pub(crate) fn content_width(width: ModalWidth, terminal_width: u16) -> u16 {
-    width.resolve(terminal_width).saturating_sub(5)
+    geometry::content_width(width, terminal_width)
 }
 
 /// Body row of the button row below `lines` wrapped message lines.
@@ -29,44 +25,20 @@ pub(crate) fn button_row(lines: usize) -> u16 {
     u16::try_from(lines).unwrap_or(u16::MAX).saturating_add(1)
 }
 
-/// Resolve the centred modal rectangle for a terminal size.
-#[cfg(test)]
-pub(crate) fn geometry(
-    terminal_width: u16,
-    terminal_height: u16,
-    width: ModalWidth,
-    body_rows: u16,
-) -> ModalRect {
-    crate::modal::geometry::resolve(
-        Rect::new(0, 0, terminal_width, terminal_height),
-        width,
-        body_rows,
-    )
-}
-
-/// Draw `lines` from the top of the body, styled by their line index.
-pub(crate) fn render_lines(
-    frame: &mut Frame,
-    rect: ModalRect,
-    lines: &[String],
-    style_for_index: impl Fn(usize) -> Style,
-) {
-    let content_x = rect.body.x.saturating_add(1);
-    let content_width = rect.body.width.saturating_sub(2);
-    for (index, line) in lines.iter().enumerate() {
+/// Draw styled lines from the top of the body.
+pub(crate) fn render_lines(frame: &mut Frame, rect: ModalRect, lines: &[(String, Style)]) {
+    let content = rect.content();
+    for (index, (line, style)) in lines.iter().enumerate() {
         let offset = u16::try_from(index).unwrap_or(u16::MAX);
         if offset >= rect.body.height {
             break;
         }
         let area = Rect::new(
-            content_x,
+            content.x,
             rect.body.y.saturating_add(offset),
-            content_width,
+            content.width,
             1,
         );
-        frame.render_widget(
-            Paragraph::new(Span::styled(line.as_str(), style_for_index(index))),
-            area,
-        );
+        frame.render_widget(Paragraph::new(Span::styled(line.as_str(), *style)), area);
     }
 }

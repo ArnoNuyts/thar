@@ -341,12 +341,7 @@ impl Modal for TagModal {
         let base = Style::default()
             .fg(theme::FOREGROUND)
             .bg(theme::MODAL_BACKGROUND);
-        let body = Rect::new(
-            rect.body.x.saturating_add(1),
-            rect.body.y,
-            rect.body.width.saturating_sub(2),
-            rect.body.height,
-        );
+        let body = rect.content();
         let secondary = Style::default()
             .fg(theme::SECONDARY)
             .bg(theme::MODAL_BACKGROUND);
@@ -442,16 +437,10 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::time::Instant;
-    use thar_core::{TodoDate, TodoId, todos_from_lines};
+    use thar_core::TodoId;
 
     fn app(lines: &[&str]) -> App {
-        let mut app = App::new(
-            "todo.txt",
-            todos_from_lines(lines),
-            "2026-11-15".parse::<TodoDate>().expect("valid date"),
-        );
-        app.resize(80, 24);
-        app
+        App::fixture(lines, 80, 24)
     }
 
     fn select_all(app: &mut App) {
@@ -662,41 +651,33 @@ mod tests {
     fn mouse_rows_focus_custom_skip_the_separator_and_toggle_tags() {
         let app = app(&["one +work", "two +work +personal"]);
         let mut modal = TagModal::new(&app, TagKind::Project);
-        let rect = crate::modal::geometry::resolve(
-            ratatui::layout::Rect::new(0, 0, 80, 24),
-            modal.width(),
-            modal.body_rows(),
-        );
-        let x = rect.body.x + 1;
-        let click = |y: u16| MouseInput {
-            kind: MouseKind::LeftClick,
-            x,
-            y,
-            shift: false,
-        };
+        let rect =
+            crate::modal::geometry::for_modal(ratatui::layout::Rect::new(0, 0, 80, 24), &modal);
+        let x = rect.content().x;
+        let click = |y: u16| MouseInput::at(MouseKind::LeftClick, x, y);
 
         // Body row 0 focuses the custom input.
         modal.selected = 1;
-        modal.handle_mouse(rect, click(rect.body.y + 1));
+        modal.handle_mouse(rect, click(rect.body.y));
         assert_eq!(modal.selected, 0);
 
         // Body row 1 is the separator and changes nothing.
-        modal.handle_mouse(rect, click(rect.body.y + 2));
+        modal.handle_mouse(rect, click(rect.body.y + 1));
         assert_eq!(modal.selected, 0);
         assert!(modal.pending.is_empty());
 
         // Body row 2 is the first tag ("personal", Some) -> add.
-        modal.handle_mouse(rect, click(rect.body.y + 3));
+        modal.handle_mouse(rect, click(rect.body.y + 2));
         assert_eq!(modal.selected, 1);
         assert_eq!(modal.pending("personal"), Some(Change::Add));
 
         // Body row 3 is "work" (All) -> remove.
-        modal.handle_mouse(rect, click(rect.body.y + 4));
+        modal.handle_mouse(rect, click(rect.body.y + 3));
         assert_eq!(modal.selected, 2);
         assert_eq!(modal.pending("work"), Some(Change::Remove));
 
         // A row past the last tag is ignored.
-        modal.handle_mouse(rect, click(rect.body.y + 6));
+        modal.handle_mouse(rect, click(rect.body.y + 5));
         assert_eq!(modal.selected, 2);
     }
 
@@ -784,11 +765,8 @@ mod tests {
             modal.handle_key(key(KeyCode::Enter)),
             Outcome::Close
         ));
-        let rect = crate::modal::geometry::resolve(
-            ratatui::layout::Rect::new(0, 0, 80, 24),
-            modal.width(),
-            modal.body_rows(),
-        );
+        let rect =
+            crate::modal::geometry::for_modal(ratatui::layout::Rect::new(0, 0, 80, 24), &modal);
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
         terminal
             .draw(|frame| modal.render(frame, rect))

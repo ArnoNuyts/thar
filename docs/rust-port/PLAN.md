@@ -1192,9 +1192,10 @@ Jobs:
   jobs at the timeout; macOS 15 still exercises Darwin's PTY layer.
   `portable-pty` and `vt100` are dev-dependencies only.
 - **windows** (windows-latest): `cargo check --locked -p thar-cli
-  --all-targets`. portable-pty is Unix-focused, so Windows compiles the crate,
-  the binary and every test target but runs no PTY test; the PTY test target is
-  `#![cfg(unix)]` and therefore empty there.
+  --all-targets`, then `cargo test --locked -p thar-cli --tests` (the ConPTY,
+  startup, loader, write-safety and CLI integration suites; the Unix PTY target
+  is `#![cfg(unix)]` and therefore empty on Windows) and `cargo test --locked
+  --workspace --lib`.
 - **wasm** (ubuntu):
   - installs Rust 1.99.1 + `wasm32-unknown-unknown` (`dtolnay/rust-toolchain`);
   - caches with `Swatinem/rust-cache@v2` (key `wasm`);
@@ -1246,14 +1247,22 @@ tightens the constants and the README together. After CP3b2b it is 81 831 /
 35 986, after CP4's write surface 84 189 / 37 190, and after CP3b2c's parse
 surface 84 632 / 37 292.
 
+Profile-flag effect, measured once in Rust run 49362973426 on `ead55f9` from
+the `thar-wasm` artifact's `wasm-size-compare.txt` (recorded here instead of
+re-run on every CI build): wasm-bindgen with `--no-opt` produced 135 414 bytes
+raw / 43 112 gzip; `wasm-opt -O` produced 84 945 / 37 253; the custom profile
+flags produced 84 945 / 37 261; and the built package was 84 945 / 37 250 with
+`package_matches_profile_flags=yes`. Relative to `--no-opt`, the profile-flagged
+optimizer output saves 50 469 bytes raw / 5 851 bytes gzip.
+
 ### 9.2 Add in later phases
 
 - **Native matrix**: linux x64/arm64 (gnu/musl), macOS x64/arm64, Windows
   x64. PR CI covers the host toolchains (Linux tests, macOS PTY, Windows
-  compile plus a static-CRT release link); the release workflow builds the
-  shippable archives.
-- **PTY tests**: installed for Linux and macOS at CP6 (§9.1); the Windows
-  smoke stays compile-only until a ConPTY runner exists.
+  integration and unit tests plus a static-CRT release link); the release
+  workflow builds the shippable archives.
+- **PTY tests**: installed for Linux and macOS at CP6 (§9.1); Windows runs the
+  ConPTY suite and CLI integration tests on `windows-latest` (§9.1).
 - **Release workflow**: installed at CP7. `release.yml` builds `thar-rs` on
   Linux x64/arm64 (gnu), macOS x64/arm64 and Windows x64, attaches
   `thar-{linux,macos,windows}-{x64,arm64}` archives and `.sha256` files to both

@@ -3,11 +3,10 @@
 //! The Ink layout is a single column: an optional search bar (two rows, content
 //! plus a bottom border), the list, and a two-row action bar (top border plus
 //! content). The list's last column is the scrollbar when it is scrollable.
-//! Rows and columns here are 0-based screen coordinates, matching the renderer
-//! and the ratatui buffer. Input converts the host's 1-based
-//! [`crate::event::MouseInput`] cells once at the boundary. The row-model `"None"` header
-//! counts as a list row, and a click must land on the same row the renderer
-//! drew.
+//! Rows and columns here are 0-based screen coordinates, matching the renderer,
+//! the ratatui buffer, and [`crate::event::MouseInput`]. The row-model `"None"`
+//! header counts as a list row, and a click must land on the same row the
+//! renderer drew.
 //!
 //! Overlays (suggestion popups and modals) own their own hit-test registries
 //! in `view/overlay.rs` and `modal/geometry.rs` rather than changing these
