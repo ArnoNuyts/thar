@@ -15,10 +15,6 @@ use ratatui::backend::TestBackend;
 use ratatui::style::{Color, Modifier};
 use thar_tui::{App, view};
 
-fn app(lines: &[&str]) -> App {
-    App::fixture(lines, 80, 24)
-}
-
 fn draw(app: &App, width: u16, height: u16) -> TestBackend {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
     terminal
@@ -43,7 +39,7 @@ fn screen_lines(backend: &TestBackend) -> Vec<String> {
 }
 
 fn fixture() -> App {
-    app(&[
+    App::fixture(&[
         "x (A) 2026-11-01 archived release notes @work +thar",
         "(B) fix the parser @home due:2026-11-10",
         "read the plan +thar",
@@ -125,8 +121,7 @@ fn eighty_by_twenty_four_matches_the_ink_layout() {
 #[test]
 fn one_hundred_and_twenty_by_forty_scrolls_with_a_track() {
     let todos: Vec<String> = (1..=50).map(|index| format!("todo {index:02}")).collect();
-    let todos: Vec<&str> = todos.iter().map(String::as_str).collect();
-    let mut app = app(&todos);
+    let mut app = App::fixture(&todos);
     app.resize(120, 40);
     // The `None` header plus fifty todo rows is 51 rows for a 38-row list, so
     // the last frame starts at row 13: the header has scrolled out of view.
@@ -156,7 +151,7 @@ fn one_hundred_and_twenty_by_forty_scrolls_with_a_track() {
 
 #[test]
 fn the_empty_state_is_vertically_centred() {
-    let mut app = app(&[]);
+    let mut app = App::fixture(std::iter::empty::<&str>());
     app.resize(80, 12);
     let backend = draw(&app, 80, 12);
     let screen = screen_lines(&backend);
@@ -175,7 +170,7 @@ fn the_empty_state_is_vertically_centred() {
 fn the_hidden_indicator_and_hidden_rows_share_the_same_view() {
     let mut app = fixture();
     app.resize(80, 24);
-    app.toggle_hidden_view();
+    app.toggle_hidden_view(std::time::Instant::now());
     let backend = draw(&app, 80, 24);
     let screen = screen_lines(&backend);
 

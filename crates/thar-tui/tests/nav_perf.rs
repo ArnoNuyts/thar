@@ -25,8 +25,7 @@ const BUDGET: std::time::Duration = std::time::Duration::from_millis(250);
 #[test]
 fn ten_thousand_selected_todos_search_once_under_budget() {
     let lines: Vec<String> = (0..10_000).map(|index| format!("todo {index}")).collect();
-    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let mut app = App::fixture(&lines, 80, 24);
+    let mut app = App::fixture(&lines);
     app.set_range((0..10_000).map(TodoId::new).collect());
 
     let start = Instant::now();

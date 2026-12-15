@@ -43,8 +43,8 @@ strip = true
 # keeps `panic = "unwind"` (and the default speed optimization). `strip` is
 # reset because wasm-bindgen needs the `target_features` custom section to
 # detect which Wasm features the module uses; with `strip = true` it warns that
-# the section is missing. The `wasm-opt --strip-debug` step configured in
-# `crates/thar-wasm/Cargo.toml` does the stripping instead.
+# the section is missing. The `wasm-opt -O` step that wasm-pack runs does the
+# stripping instead.
 # `scripts/build-wasm.mjs` selects it with `wasm-pack build --profile wasm`
 # (wasm-pack 0.14+; CI pins 0.15.1). The same profile is available to a direct
 # `cargo build --profile wasm --target wasm32-unknown-unknown`.

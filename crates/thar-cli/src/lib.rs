@@ -97,7 +97,13 @@ fn run_editor(file: std::path::PathBuf, backup: thar_store::BackupPolicy) -> Exi
             return ExitCode::from(1);
         }
     };
-    let sync = crate::sync::FileSync::new(file.clone(), limits, bytes, backup);
+    let sync = crate::sync::FileSync::new(
+        file.clone(),
+        limits,
+        bytes,
+        backup,
+        std::time::Instant::now(),
+    );
 
     let today = today_local();
     let mut app = thar_tui::App::new(file, todos, today);

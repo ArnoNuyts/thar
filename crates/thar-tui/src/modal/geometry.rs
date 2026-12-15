@@ -72,7 +72,9 @@ impl ModalRect {
 /// narrower than the box.
 #[must_use]
 pub fn content_width(width: ModalWidth, terminal_width: u16) -> u16 {
-    width.resolve(terminal_width).saturating_sub(5)
+    resolve(Rect::new(0, 0, terminal_width, 0), width, 0)
+        .content()
+        .width
 }
 
 /// Resolve the centred modal rectangle inside `terminal`.
@@ -127,16 +129,6 @@ pub fn body_row(rect: ModalRect, mouse: MouseInput) -> Option<u16> {
         .then_some(mouse.y.saturating_sub(start))
 }
 
-/// Body-relative column for a 0-based mouse column.
-#[must_use]
-pub fn body_column(rect: ModalRect, mouse: MouseInput) -> Option<u16> {
-    let start = rect.body.x;
-    let end = rect.body.x.saturating_add(rect.body.width);
-    (start..end)
-        .contains(&mouse.x)
-        .then_some(mouse.x.saturating_sub(start))
-}
-
 /// True when the mouse is inside the modal box.
 #[must_use]
 pub fn contains(rect: ModalRect, mouse: MouseInput) -> bool {
@@ -146,7 +138,7 @@ pub fn contains(rect: ModalRect, mouse: MouseInput) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ModalWidth, TOP_CHROME, body_column, body_row, resolve};
+    use super::{ModalWidth, TOP_CHROME, body_row, resolve};
     use crate::event::{MouseInput, MouseKind};
     use ratatui::layout::Rect;
 
@@ -178,7 +170,6 @@ mod tests {
         let rect = resolve(Rect::new(0, 0, 100, 30), ModalWidth::Percent(50), 6);
         let first = MouseInput::at(MouseKind::LeftClick, rect.body.x, rect.body.y);
         assert_eq!(body_row(rect, first), Some(0));
-        assert_eq!(body_column(rect, first), Some(0));
         assert_eq!(
             body_row(rect, MouseInput::at(MouseKind::LeftClick, 0, 0)),
             None

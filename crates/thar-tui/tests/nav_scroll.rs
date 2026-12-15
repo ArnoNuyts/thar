@@ -8,18 +8,13 @@
 use thar_core::TodoId;
 use thar_tui::{App, input, nav};
 
-fn app_with(lines: &[&str], width: u16, height: u16) -> App {
-    App::fixture(lines, width, height)
-}
-
 fn tasks(count: usize) -> Vec<String> {
     (1..=count).map(|n| format!("task {n:02}")).collect()
 }
 
 fn with_tasks(count: usize, width: u16, height: u16) -> App {
     let lines = tasks(count);
-    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-    app_with(&refs, width, height)
+    App::fixture_with_size(&lines, width, height)
 }
 
 fn cursor_row(app: &App) -> usize {

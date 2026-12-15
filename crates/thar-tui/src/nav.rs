@@ -347,7 +347,7 @@ mod tests {
     use thar_core::TodoId;
 
     fn app(lines: &[&str]) -> App {
-        App::fixture(lines, 80, 10)
+        App::fixture_with_size(lines, 80, 10)
     }
 
     fn cursor_line(app: &App) -> Option<String> {

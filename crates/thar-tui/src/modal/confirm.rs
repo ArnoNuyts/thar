@@ -8,7 +8,7 @@
 //!
 //! Layout follows the Ink body: one row per wrapped message line, one blank
 //! margin row, then the button row (`body_rows = lines + 2`). The buttons use
-//! the shared [`super::buttons`] row, so the whole left half confirms and the
+//! the shared button row, so the whole left half confirms and the
 //! whole right half cancels, and hover/click behave like the create/edit and
 //! update screens.
 
@@ -19,7 +19,7 @@ use thar_core::TodoId;
 
 use crate::event::MouseInput;
 use crate::modal::buttons::Row;
-use crate::modal::geometry::ModalRect;
+use crate::modal::geometry::{self, ModalRect};
 use crate::modal::text;
 use crate::modal::{Action, Modal, ModalId, Outcome, message_modal};
 use crate::theme;
@@ -119,11 +119,8 @@ impl ConfirmModal {
 
     /// Message lines at the current terminal width.
     fn message_lines(&self) -> Vec<String> {
-        text::wrap(&self.request.message, self.content_width())
-    }
-
-    fn content_width(&self) -> u16 {
-        message_modal::content_width(self.width(), self.terminal_width)
+        let width = geometry::content_width(self.width(), self.terminal_width);
+        text::wrap(&self.request.message, width)
     }
 
     fn button_row(&self) -> u16 {

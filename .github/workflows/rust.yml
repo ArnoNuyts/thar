@@ -195,8 +195,9 @@ jobs:
 
   # The Unix PTY suite is `#![cfg(unix)]` and empty on Windows. Windows runs the
   # `thar-cli` integration suites (ConPTY `tests/conpty.rs`, plus `startup`,
-  # `loader`, `write_safety` and `cli`) and the workspace unit tests. Those
-  # tests execute the Windows-only runtime paths (`#[cfg(windows)]` and
+  # `loader`, `write_safety` and `cli`, which also run the lib unit tests) and
+  # the workspace unit tests excluding `thar-cli`. Those tests execute the
+  # Windows-only runtime paths (`#[cfg(windows)]` and
   # `#[cfg(any(windows, test))]`: paste burst, clipboard and lone-surrogate
   # argument parsing), so they check behaviour rather than just compilation. The
   # job also links and runs the release binary, which is the only place the
@@ -218,14 +219,11 @@ jobs:
         with:
           key: windows
 
-      - name: Check every target
-        run: cargo check --locked -p thar-cli --all-targets
-
       - name: CLI integration tests
         run: cargo test --locked -p thar-cli --tests
 
       - name: Unit tests
-        run: cargo test --locked --workspace --lib
+        run: cargo test --locked --workspace --lib --exclude thar-cli
 
       - name: Link and run the release binary
         env:
@@ -264,10 +262,9 @@ jobs:
           tool: wasm-pack@0.15.1
 
       # wasm-pack 0.15.1 runs whichever `wasm-opt` it finds on PATH and only
-      # downloads a binaryen release when PATH has none. It passes that
-      # optimizer the `[package.metadata.wasm-pack.profile.custom]` arguments
-      # from `crates/thar-wasm/Cargo.toml` either way, so on CI this apt package
-      # is the optimizer and those flags must stay valid for it.
+      # downloads a binaryen release when PATH has none. With no custom flags
+      # configured it passes that optimizer its default `-O`, so on CI this apt
+      # package is the optimizer.
       - name: Install binaryen
         run: |
           sudo apt-get update
@@ -282,7 +279,7 @@ jobs:
           set -euo pipefail
           wasm="crates/thar-wasm/pkg/thar_wasm_bg.wasm"
           raw="$(stat -c%s "$wasm")"
-          gzip="$(gzip -9 -c "$wasm" | wc -c)"
+          gzip="$(gzip -9 -n -c "$wasm" | wc -c)"
           echo "raw_bytes=$raw" | tee wasm-size.txt
           echo "gzip_bytes=$gzip" | tee -a wasm-size.txt
 

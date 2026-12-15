@@ -461,10 +461,6 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::style::{Color, Modifier, Style};
 
-    fn app(lines: &[&str]) -> App {
-        App::fixture(lines, 80, 24)
-    }
-
     fn screen(app: &App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
         terminal
@@ -485,7 +481,7 @@ mod tests {
 
     #[test]
     fn renders_rows_and_chrome_without_panicking() {
-        let mut app = app(&["one @home", "x 2026-11-01 two"]);
+        let mut app = App::fixture(&["one @home", "x 2026-11-01 two"]);
         app.resize(80, 10);
         let screen = screen(&app, 80, 10);
         assert!(screen.contains("home"));
@@ -495,7 +491,7 @@ mod tests {
 
     #[test]
     fn the_action_bar_paints_the_hovered_segment_in_the_button_hover_colour() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         app.resize(40, 12);
         let row = app.layout().action_row();
         app.set_pointer(0, row);
@@ -522,7 +518,7 @@ mod tests {
 
     #[test]
     fn search_empty_state_quotes_the_query() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         app.resize(40, 10);
         app.set_search_focused(true);
         app.set_query("nope");
@@ -576,7 +572,7 @@ mod tests {
 
     #[test]
     fn the_number_is_dimmed() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         app.resize(40, 10);
         let mut terminal = Terminal::new(TestBackend::new(40, 10)).expect("test terminal");
         terminal
@@ -590,13 +586,12 @@ mod tests {
     #[test]
     fn a_long_list_draws_a_scrollbar_and_a_short_one_does_not() {
         let lines: Vec<String> = (1..=30).map(|index| format!("todo {index}")).collect();
-        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-        let mut long_app = app(&lines);
+        let mut long_app = App::fixture(&lines);
         long_app.resize(20, 10);
         let long = screen(&long_app, 20, 10);
         assert!(long.lines().any(|line| line.ends_with('│')));
 
-        let mut short_app = app(&["one", "two"]);
+        let mut short_app = App::fixture(&["one", "two"]);
         short_app.resize(20, 10);
         let short = screen(&short_app, 20, 10);
         assert!(!short.contains('│'));
@@ -604,7 +599,7 @@ mod tests {
 
     #[test]
     fn a_toast_is_right_aligned() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         app.resize(100, 10);
         app.push_toast("Hidden todos shown");
         let screen = screen(&app, 100, 10);
@@ -614,7 +609,7 @@ mod tests {
 
     #[test]
     fn a_failed_reload_is_shown_in_the_action_bar() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         app.resize(100, 10);
         app.reload_failed("todo.txt is unreadable", std::time::Instant::now());
         let screen = screen(&app, 100, 10);
@@ -631,7 +626,7 @@ mod tests {
 
     #[test]
     fn a_load_error_is_shown_in_the_empty_state() {
-        let mut app = app(&[]);
+        let mut app = App::fixture(std::iter::empty::<&str>());
         app.resize(80, 10);
         app.reload_failed("todo.txt not found", std::time::Instant::now());
         let screen = screen(&app, 80, 10);
@@ -640,7 +635,7 @@ mod tests {
     }
 
     fn focused_query(query: &str) -> App {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         app.resize(40, 10);
         app.set_search_focused(true);
         app.set_query(query);

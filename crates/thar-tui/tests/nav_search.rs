@@ -11,7 +11,7 @@ use thar_tui::input::{self, Command};
 use thar_tui::{App, nav};
 
 fn app_with(lines: &[&str]) -> App {
-    App::fixture(lines, 80, 10)
+    App::fixture_with_size(lines, 80, 10)
 }
 
 fn type_query(app: &mut App, query: &str) {
@@ -188,7 +188,7 @@ fn toggling_hidden_todos_reconciles_the_cursor() {
     let mut app = app_with(&["visible", "hidden h:1"]);
 
     assert_eq!(todo_rows(&app), 1);
-    app.toggle_hidden_view();
+    app.toggle_hidden_view(current_time());
     assert_eq!(todo_rows(&app), 2);
     assert_eq!(cursor_text(&app).as_deref(), Some("visible"));
 
@@ -197,7 +197,7 @@ fn toggling_hidden_todos_reconciles_the_cursor() {
     // todo and toggling back.
     nav::select_last(&mut app);
     assert_eq!(cursor_text(&app).as_deref(), Some("hidden"));
-    app.toggle_hidden_view();
+    app.toggle_hidden_view(current_time());
     assert_eq!(todo_rows(&app), 1);
     assert_eq!(cursor_text(&app).as_deref(), Some("visible"));
 }
@@ -205,8 +205,7 @@ fn toggling_hidden_todos_reconciles_the_cursor() {
 #[test]
 fn search_focus_shrinks_the_list_and_keeps_the_offset_valid() {
     let lines: Vec<String> = (1..=30).map(|n| format!("task {n:02}")).collect();
-    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let mut app = app_with(&refs);
+    let mut app = App::fixture_with_size(&lines, 80, 10);
 
     nav::select_last(&mut app);
     assert!(app.offset() > 0);

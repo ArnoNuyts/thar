@@ -536,10 +536,6 @@ mod tests {
         modal.suggestion_overlay(rect).is_some()
     }
 
-    fn app(lines: &[&str]) -> App {
-        App::fixture(lines, 80, 24)
-    }
-
     fn type_text(modal: &mut dyn Modal, text: &str) {
         for character in text.chars() {
             modal.handle_key(key(KeyCode::Char(character)));
@@ -587,7 +583,7 @@ mod tests {
 
     #[test]
     fn create_prefills_from_the_search_and_starts_at_offset_zero() {
-        let mut app = app(&["one +thar @home"]);
+        let mut app = App::fixture(&["one +thar @home"]);
         app.set_query("+thar @home");
         let modal = super::create(&app);
         assert_eq!(modal.id(), ModalId::CreateTodo);
@@ -605,7 +601,7 @@ mod tests {
 
     #[test]
     fn create_rejects_empty_text_and_keeps_the_modal_open() {
-        let app = app(&["one"]);
+        let app = App::fixture(&["one"]);
         let mut modal = super::create(&app);
         let actions = actions(modal.handle_key(key(KeyCode::Enter)));
         match &actions[..] {
@@ -618,7 +614,7 @@ mod tests {
 
     #[test]
     fn create_rejects_a_leading_date() {
-        let app = app(&["one"]);
+        let app = App::fixture(&["one"]);
         let mut modal = super::create(&app);
         type_text(&mut *modal, "2026-11-15 buy milk");
         let actions = actions(modal.handle_key(key(KeyCode::Enter)));
@@ -635,7 +631,7 @@ mod tests {
 
     #[test]
     fn tab_toggles_the_buttons_and_enter_activates_the_selection() {
-        let app = app(&["one"]);
+        let app = App::fixture(&["one"]);
         let mut modal = super::create(&app);
         type_text(&mut *modal, "buy milk");
 
@@ -668,7 +664,7 @@ mod tests {
 
     #[test]
     fn escape_closes_the_screen() {
-        let app = app(&["one"]);
+        let app = App::fixture(&["one"]);
         let mut modal = super::create(&app);
         type_text(&mut *modal, "half typed");
         assert!(matches!(
@@ -700,7 +696,7 @@ mod tests {
 
     #[test]
     fn hovering_a_button_highlights_it_with_the_shared_row() {
-        let app = app(&["one"]);
+        let app = App::fixture(&["one"]);
         let mut modal = super::create(&app);
         let (terminal, rect) = screen(&*modal);
         let (x, y) = button_cell(&*modal, 1);
@@ -729,7 +725,7 @@ mod tests {
 
     #[test]
     fn clicking_a_button_activates_it() {
-        let app = app(&["one"]);
+        let app = App::fixture(&["one"]);
         let mut modal = super::create(&app);
         type_text(&mut *modal, "buy milk");
         let (_, rect) = screen(&*modal);
@@ -750,7 +746,7 @@ mod tests {
 
     #[test]
     fn clicking_outside_the_button_row_does_nothing() {
-        let app = app(&["one"]);
+        let app = App::fixture(&["one"]);
         let mut modal = super::create(&app);
         type_text(&mut *modal, "buy milk");
         let (_, rect) = screen(&*modal);
@@ -764,7 +760,7 @@ mod tests {
 
     #[test]
     fn a_click_on_the_suggestion_popup_does_not_press_a_button() {
-        let app = app(&["one +thar @home", "two +thar-tui @work"]);
+        let app = App::fixture(&["one +thar @home", "two +thar-tui @work"]);
         let mut modal = super::create(&app);
         type_text(&mut *modal, "+th");
         assert!(overlay_open(&*modal));
@@ -798,7 +794,7 @@ mod tests {
 
     #[test]
     fn edit_starts_at_the_text_end_and_updates_the_cursor_todo() {
-        let mut app = app(&["buy milk +thar @home", "second"]);
+        let mut app = App::fixture(&["buy milk +thar @home", "second"]);
         app.set_cursor(Some(app.todos()[0].id));
         let mut modal = super::edit(&app);
         assert_eq!(modal.id(), ModalId::EditTodo);
@@ -819,7 +815,7 @@ mod tests {
     #[test]
     fn edit_appends_at_the_end_and_grandfathers_an_overlong_value() {
         let long = "a".repeat(2_500);
-        let app = app(&[&long]);
+        let app = App::fixture(&[&long]);
         let mut modal = super::edit(&app);
         // The cap is the original length, so an unchanged value saves.
         assert_eq!(
@@ -843,7 +839,7 @@ mod tests {
 
     #[test]
     fn edit_without_a_cursor_todo_opens_empty() {
-        let mut app = app(&[]);
+        let mut app = App::fixture(std::iter::empty::<&str>());
         app.set_cursor(None);
         let mut modal = super::edit(&app);
         assert_eq!(
@@ -864,7 +860,7 @@ mod tests {
 
     #[test]
     fn suggestions_open_on_a_word_start_and_apply_with_enter() {
-        let app = app(&["one +thar @home", "two +thar-tui @work"]);
+        let app = App::fixture(&["one +thar @home", "two +thar-tui @work"]);
         let mut modal = super::create(&app);
 
         type_text(&mut *modal, "buy +tha");
@@ -912,7 +908,7 @@ mod tests {
 
     #[test]
     fn escape_clears_suggestions_before_it_closes() {
-        let app = app(&["one +thar"]);
+        let app = App::fixture(&["one +thar"]);
         let mut modal = super::create(&app);
         type_text(&mut *modal, "+th");
         assert!(overlay_open(&*modal));
@@ -931,7 +927,7 @@ mod tests {
 
     #[test]
     fn a_paste_is_stripped_trimmed_and_updates_suggestions() {
-        let app = app(&["one +thar @home"]);
+        let app = App::fixture(&["one +thar @home"]);
 
         // A multi-character paste loses its line breaks and surrounding
         // spaces; the result is one line.
@@ -954,7 +950,7 @@ mod tests {
 
     #[test]
     fn a_control_character_is_rejected_on_submit() {
-        let app = app(&["one"]);
+        let app = App::fixture(&["one"]);
         let mut modal = super::create(&app);
         modal.handle_paste("bad\u{1}text");
         match &actions(modal.handle_key(key(KeyCode::Enter)))[..] {
@@ -967,7 +963,7 @@ mod tests {
 
     #[test]
     fn typing_q_inserts_instead_of_quitting() {
-        let app = app(&["one"]);
+        let app = App::fixture(&["one"]);
         let mut modal = super::create(&app);
         type_text(&mut *modal, "q");
         assert_eq!(
@@ -978,7 +974,7 @@ mod tests {
 
     #[test]
     fn the_editor_keys_reach_the_editor() {
-        let app = app(&["one"]);
+        let app = App::fixture(&["one"]);
         let mut modal: Box<dyn Modal> = super::create(&app);
         type_text(&mut *modal, "ab");
         modal.handle_key(key(KeyCode::Home));
@@ -1005,8 +1001,7 @@ mod tests {
         let lines: Vec<String> = std::iter::once("one".to_owned())
             .chain((0..20).map(|index| format!("todo {index} +project{index:02}")))
             .collect();
-        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        let app = app(&refs);
+        let app = App::fixture(&lines);
         let mut modal = super::create(&app);
         type_text(&mut *modal, "+project");
         assert_eq!(modal.body_rows(), super::BASE_ROWS);

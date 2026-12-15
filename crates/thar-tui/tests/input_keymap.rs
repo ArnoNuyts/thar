@@ -24,7 +24,7 @@ fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
 }
 
 fn app(lines: &[&str]) -> App {
-    App::fixture(lines, 80, 10)
+    App::fixture_with_size(lines, 80, 10)
 }
 
 #[test]

@@ -145,13 +145,13 @@ const SELF_UPDATE_ACTIONS: [UpdateAction; 3] = [
     UpdateAction::Skip,
 ];
 const DEFAULT_ACTIONS: [UpdateAction; 2] = [UpdateAction::Later, UpdateAction::Skip];
+const WIDTH: ModalWidth = ModalWidth::Percent(70);
 
 /// The update-available screen.
 pub struct UpdateModal {
     model: UpdateModel,
     /// Shared button row, in [`UpdateModal::actions`] order.
     buttons: Row,
-    terminal_width: u16,
     lines: Vec<(String, Style)>,
 }
 
@@ -159,11 +159,10 @@ impl UpdateModal {
     /// An update screen sized for the terminal it will open in.
     #[must_use]
     pub fn new(model: UpdateModel, terminal_width: u16) -> Self {
-        let lines = wrapped_content_lines(&model, ModalWidth::Percent(70), terminal_width);
+        let lines = wrapped_content_lines(&model, terminal_width);
         Self {
             model,
             buttons: Row::default(),
-            terminal_width,
             lines,
         }
     }
@@ -210,11 +209,7 @@ impl UpdateModal {
     }
 }
 
-fn wrapped_content_lines(
-    model: &UpdateModel,
-    width: ModalWidth,
-    terminal_width: u16,
-) -> Vec<(String, Style)> {
+fn wrapped_content_lines(model: &UpdateModel, terminal_width: u16) -> Vec<(String, Style)> {
     let base = Style::default()
         .fg(theme::FOREGROUND)
         .bg(theme::MODAL_BACKGROUND);
@@ -224,7 +219,7 @@ fn wrapped_content_lines(
         base,
         base.fg(theme::INFO),
     ];
-    let width = geometry::content_width(width, terminal_width);
+    let width = geometry::content_width(WIDTH, terminal_width);
     model
         .source_lines()
         .into_iter()
@@ -247,7 +242,7 @@ impl Modal for UpdateModal {
     }
 
     fn width(&self) -> ModalWidth {
-        ModalWidth::Percent(70)
+        WIDTH
     }
 
     fn body_rows(&self) -> u16 {
@@ -257,8 +252,7 @@ impl Modal for UpdateModal {
     }
 
     fn resize(&mut self, width: u16) {
-        self.terminal_width = width;
-        self.lines = wrapped_content_lines(&self.model, self.width(), width);
+        self.lines = wrapped_content_lines(&self.model, width);
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> Outcome {

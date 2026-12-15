@@ -439,10 +439,6 @@ mod tests {
     use std::time::Instant;
     use thar_core::TodoId;
 
-    fn app(lines: &[&str]) -> App {
-        App::fixture(lines, 80, 24)
-    }
-
     fn select_all(app: &mut App) {
         app.set_range(app.todos().iter().map(|todo| todo.id).collect());
     }
@@ -466,7 +462,7 @@ mod tests {
 
     #[test]
     fn the_universe_is_sorted_and_the_state_is_tri_state() {
-        let mut app = app(&["one +work", "two +work +personal"]);
+        let mut app = App::fixture(&["one +work", "two +work +personal"]);
         select_all(&mut app);
         let modal = TagModal::new(&app, TagKind::Project);
         assert_eq!(
@@ -496,7 +492,7 @@ mod tests {
 
     #[test]
     fn some_cycles_add_remove_clear() {
-        let mut app = app(&["one +work", "two +work +personal"]);
+        let mut app = App::fixture(&["one +work", "two +work +personal"]);
         select_all(&mut app);
         let mut modal = TagModal::new(&app, TagKind::Project);
         // Index 0 is "personal" (Some).
@@ -517,7 +513,7 @@ mod tests {
 
     #[test]
     fn all_and_none_cycle_once_then_clear() {
-        let mut first = app(&["one +work", "two +work +personal"]);
+        let mut first = App::fixture(&["one +work", "two +work +personal"]);
         select_all(&mut first);
         let mut modal = TagModal::new(&first, TagKind::Project);
 
@@ -530,7 +526,7 @@ mod tests {
         assert_eq!(modal.visual_state(&modal.items[1]), ItemState::All);
 
         // A tag nobody selected has is None: add, then clear back to None.
-        let mut second = app(&["one", "two +other"]);
+        let mut second = App::fixture(&["one", "two +other"]);
         second.set_range(vec![second.todos()[0].id]);
         let mut modal = TagModal::new(&second, TagKind::Project);
         modal.toggle(0);
@@ -543,7 +539,7 @@ mod tests {
 
     #[test]
     fn enter_applies_custom_first_and_each_change_as_its_own_action() {
-        let mut app = app(&["one +work", "two +work +personal"]);
+        let mut app = App::fixture(&["one +work", "two +work +personal"]);
         select_all(&mut app);
         let ids: Vec<TodoId> = app.todos().iter().map(|todo| todo.id).collect();
         let mut modal = TagModal::new(&app, TagKind::Project);
@@ -583,7 +579,7 @@ mod tests {
 
     #[test]
     fn an_empty_enter_closes_without_actions() {
-        let app = app(&["one +work"]);
+        let app = App::fixture(&["one +work"]);
         let mut modal = TagModal::new(&app, TagKind::Project);
         assert!(matches!(
             modal.handle_key(key(KeyCode::Enter)),
@@ -601,7 +597,7 @@ mod tests {
 
     #[test]
     fn the_custom_input_enforces_its_character_set_and_backspace() {
-        let app = app(&["one"]);
+        let app = App::fixture(&["one"]);
         let mut modal = TagModal::new(&app, TagKind::Project);
         for character in "a_b.c-D!@ +".chars() {
             modal.handle_key(key(KeyCode::Char(character)));
@@ -622,7 +618,7 @@ mod tests {
 
     #[test]
     fn up_and_down_wrap_across_the_custom_row() {
-        let app = app(&["one +work +personal"]);
+        let app = App::fixture(&["one +work +personal"]);
         let mut modal = TagModal::new(&app, TagKind::Project);
         assert_eq!(modal.selected, 0);
         modal.handle_key(key(KeyCode::Up));
@@ -635,7 +631,7 @@ mod tests {
 
     #[test]
     fn escape_discards_pending_changes() {
-        let app = app(&["one +work"]);
+        let app = App::fixture(&["one +work"]);
         let mut modal = TagModal::new(&app, TagKind::Project);
         modal.handle_key(key(KeyCode::Down));
         modal.handle_key(key(KeyCode::Char(' ')));
@@ -649,7 +645,7 @@ mod tests {
 
     #[test]
     fn mouse_rows_focus_custom_skip_the_separator_and_toggle_tags() {
-        let app = app(&["one +work", "two +work +personal"]);
+        let app = App::fixture(&["one +work", "two +work +personal"]);
         let mut modal = TagModal::new(&app, TagKind::Project);
         let rect =
             crate::modal::geometry::for_modal(ratatui::layout::Rect::new(0, 0, 80, 24), &modal);
@@ -683,10 +679,10 @@ mod tests {
 
     #[test]
     fn history_groups_one_step_per_applied_action() {
-        let mut app = app(&["one +work", "two +work +personal"]);
+        let mut app = App::fixture(&["one +work", "two +work +personal"]);
         select_all(&mut app);
         let before: Vec<String> = app.todos().iter().map(|todo| todo.to_string()).collect();
-        app.open_modal(ModalId::AddProject);
+        app.open_modal(ModalId::AddProject, now());
 
         // Custom "newproj" is typed at the custom row.
         for character in "newproj".chars() {
@@ -719,8 +715,8 @@ mod tests {
 
     #[test]
     fn a_context_editor_changes_contexts_only() {
-        let mut app = app(&["one @home +work"]);
-        app.open_modal(ModalId::AddContext);
+        let mut app = App::fixture(&["one @home +work"]);
+        app.open_modal(ModalId::AddContext, now());
         for character in "office".chars() {
             app.handle_modal_key(key(KeyCode::Char(character)), now());
         }
@@ -731,9 +727,9 @@ mod tests {
 
     #[test]
     fn the_screen_renders_the_custom_row_separator_and_tags() {
-        let mut app = app(&["one +work", "two +work +personal"]);
+        let mut app = App::fixture(&["one +work", "two +work +personal"]);
         select_all(&mut app);
-        app.open_modal(ModalId::AddProject);
+        app.open_modal(ModalId::AddProject, now());
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
         terminal
             .draw(|frame| crate::view::render(frame, &app))
@@ -758,7 +754,7 @@ mod tests {
 
     #[test]
     fn an_empty_universe_renders_the_hint() {
-        let app = app(&["one"]);
+        let app = App::fixture(&["one"]);
         let mut modal = TagModal::new(&app, TagKind::Project);
         modal.handle_key(key(KeyCode::Down));
         assert!(matches!(
