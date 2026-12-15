@@ -13,16 +13,9 @@
 //! apply it, repeat. All state transitions live in `thar-tui`; this module only
 //! translates crossterm and the filesystem.
 //!
-//! # File sync
-//!
-//! The loop owns one [`FileSync`]: after every event (or timeout) it applies
-//! the watcher, and a debounced external change replaces the list, clears the
-//! undo history, refreshes the save baseline and toasts "File reloaded". A
-//! failed reload keeps the last good list, cancels a pending save and enters
-//! the save-blocked recovery state; the next successful reload clears it. The
-//! policy lives in `crates/thar-cli/src/sync.rs`, mirrored by the file-sync
-//! design notes under `docs/rust-port/`.
+//! File watching and reload policy live in [`sync`](crate::sync).
 
+use std::collections::VecDeque;
 use std::io::{self, Stdout};
 use std::panic;
 use std::sync::Arc;
@@ -40,17 +33,19 @@ use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use thar_core::TodoDate;
-use thar_tui::event::{LastClick, MouseInput, MouseKind};
+use thar_tui::event::{MouseInput, MouseKind};
 use thar_tui::input;
 use thar_tui::{App, Effect, view};
 
 use crate::clipboard::{copy, paste};
 use crate::sync::FileSync;
+#[cfg(windows)]
+use crate::win_input::{CrosstermSource, WinInput};
 
 /// Poll timeout used only when the host clock cannot produce a midnight.
 const CLOCK_FALLBACK: Duration = Duration::from_secs(60);
 
-/// Never poll for exactly zero: a due timer must wake the loop, not spin it.
+/// Never wait zero for a due timer: it must wake the loop, not spin it.
 const MIN_POLL: Duration = Duration::from_millis(1);
 
 /// Test-only trigger that panics after the session has entered.
@@ -119,14 +114,29 @@ fn restore_terminal() {
     );
 }
 
-/// True when the test-only panic trigger is set to exactly `1`.
-fn panic_value_is_trigger(value: Option<&str>) -> bool {
-    value == Some("1")
+struct Input {
+    #[cfg(windows)]
+    win: WinInput<CrosstermSource>,
 }
 
-fn panic_trigger_requested() -> bool {
-    let raw = std::env::var_os(PANIC_ENV);
-    panic_value_is_trigger(raw.as_deref().and_then(std::ffi::OsStr::to_str))
+impl Input {
+    fn new() -> Self {
+        Self {
+            #[cfg(windows)]
+            win: WinInput::new(CrosstermSource),
+        }
+    }
+
+    fn events(&mut self, event: Event, now: Instant) -> io::Result<Vec<(Event, Instant)>> {
+        #[cfg(windows)]
+        {
+            self.win.events(event, now)
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(vec![(event, now)])
+        }
+    }
 }
 
 /// A live terminal session; dropping it restores the terminal.
@@ -190,7 +200,7 @@ impl TerminalSession {
         // Debug builds only: the PTY suite needs a deterministic panic, but a
         // release binary must never crash because an environment variable is
         // set. CI runs the PTY tests in the development profile.
-        if cfg!(debug_assertions) && panic_trigger_requested() {
+        if cfg!(debug_assertions) && std::env::var_os(PANIC_ENV).is_some_and(|value| value == "1") {
             panic!("{PANIC_ENV}=1: deliberately panicking to test terminal restore");
         }
 
@@ -203,11 +213,8 @@ impl TerminalSession {
     ///
     /// Propagates draw, event-read, and size failures.
     pub fn run(&mut self, app: &mut App, mut sync: FileSync) -> io::Result<()> {
-        let mut last_click: Option<LastClick> = None;
-        #[cfg(windows)]
-        let mut source = crate::win_input::CrosstermSource;
-        #[cfg(windows)]
-        let mut keys = crate::win_input::WinKeys::default();
+        let mut input = Input::new();
+        let mut pending: VecDeque<(Event, Instant)> = VecDeque::new();
 
         loop {
             let size = self.terminal.size()?;
@@ -228,36 +235,32 @@ impl TerminalSession {
             // the terminal's own cursor stays hidden on every frame.
             self.terminal.hide_cursor()?;
 
-            let timeout = next_poll_timeout(app, Instant::now(), &sync);
-            let event_now = if event::poll(timeout)? {
+            let timeout = if pending.is_empty() {
+                next_poll_timeout(app, Instant::now(), &sync)
+            } else {
+                Duration::ZERO
+            };
+            if event::poll(timeout)? {
                 let event = event::read()?;
                 // Timestamp the event after the read: `poll` may have waited
                 // most of the timeout, and an early stamp would misjudge
                 // double clicks, the save debounce and toast expiry. The
                 // earlier `now` stays the frame clock for draw and timers.
                 let event_now = Instant::now();
-                #[cfg(windows)]
-                crate::win_input::handle_event(
-                    &mut source,
-                    app,
-                    event,
-                    event_now,
-                    &mut last_click,
-                    &mut keys,
-                )?;
-                #[cfg(not(windows))]
-                handle_event(app, event, event_now, &mut last_click)?;
-                event_now
-            } else {
-                now
-            };
+                pending.extend(input.events(event, event_now)?);
+            }
+
+            let event_at = pending.pop_front().map(|(event, at)| {
+                dispatch_event(app, event, at);
+                at
+            });
 
             // Apply the effects queued by this event before the reload: an
             // effect was gated by the app state when the key was handled, and
             // a reload first could flip the session into save-blocked recovery
             // between the queue and the host step (for example, archiving to
             // `done.txt` after the file became unreadable).
-            process_effects(app, event_now);
+            process_effects(app, event_at.unwrap_or(now));
 
             // After every event or timeout: reload an externally edited file.
             // A reload that lands while a save is pending drops the in-memory
@@ -305,7 +308,7 @@ fn process_effects(app: &mut App, now: Instant) {
     for effect in app.take_effects() {
         match effect {
             Effect::Archive(todos) => archive(app, todos, now),
-            Effect::Copy { text, count } => copy_to_clipboard(app, &text, count),
+            Effect::Copy { text, count } => copy_to_clipboard(app, &text, count, now),
             Effect::Paste => paste_from_clipboard(app, now),
         }
     }
@@ -324,8 +327,8 @@ fn archive(app: &mut App, todos: Vec<thar_core::Todo>, now: Instant) {
 }
 
 /// Copy `text` to the clipboard and report the outcome; the app owns the toast.
-fn copy_to_clipboard(app: &mut App, text: &str, count: usize) {
-    app.copy_finished(count, copy(text).map_err(|error| error.to_string()));
+fn copy_to_clipboard(app: &mut App, text: &str, count: usize, now: Instant) {
+    app.copy_finished(count, copy(text).map_err(|error| error.to_string()), now);
 }
 
 /// Read the clipboard and report the outcome; the app owns the paste policy and
@@ -345,32 +348,7 @@ fn mouse_kind(kind: MouseEventKind) -> Option<MouseKind> {
 }
 
 /// Apply one event to the app.
-///
-/// Unix terminals report a bracketed paste as [`Event::Paste`], so there is no
-/// key decoding or burst coalescing on this path.
-///
-/// # Errors
-///
-/// Currently infallible; the signature matches the Windows host so the event
-/// loop has one call site.
-#[cfg(not(windows))]
-fn handle_event(
-    app: &mut App,
-    event: Event,
-    now: Instant,
-    last_click: &mut Option<LastClick>,
-) -> io::Result<()> {
-    dispatch_event(app, event, now, last_click);
-    Ok(())
-}
-
-/// Apply one event to the app.
-pub(crate) fn dispatch_event(
-    app: &mut App,
-    event: Event,
-    now: Instant,
-    last_click: &mut Option<LastClick>,
-) {
+pub(crate) fn dispatch_event(app: &mut App, event: Event, now: Instant) {
     match event {
         Event::Key(key) => input::handle_key(app, key, now),
         Event::Mouse(mouse) => {
@@ -383,7 +361,7 @@ pub(crate) fn dispatch_event(
                         .modifiers
                         .contains(ratatui::crossterm::event::KeyModifiers::SHIFT),
                 };
-                *last_click = input::handle_mouse_event(app, input, *last_click, now);
+                input::handle_mouse_event(app, input, now);
             }
         }
         Event::Resize(width, height) => app.resize(width, height),
@@ -396,46 +374,166 @@ pub(crate) fn dispatch_event(
 
 #[cfg(test)]
 mod tests {
-    use super::{panic_value_is_trigger, today_local, until_next_local_midnight};
-    use std::time::Duration;
+    use super::{dispatch_event, process_effects, until_next_local_midnight};
+    use crate::sync::FileSync;
+    use crate::win_input::{EventSource, WinInput};
+    use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    use std::collections::VecDeque;
+    use std::io;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use thar_core::{ReadLimits, TodoDate, todos_from_lines};
+    use thar_store::BackupPolicy;
+    use thar_tui::App;
 
-    #[test]
-    fn today_is_a_valid_calendar_date() {
-        let date = today_local();
-        assert!(date.year() >= 1970);
-        assert!((1..=12).contains(&date.month()));
-        assert!((1..=31).contains(&date.day()));
+    fn key(character: char) -> Event {
+        Event::Key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+    }
+
+    fn release(character: char) -> Event {
+        Event::Key(KeyEvent {
+            kind: KeyEventKind::Release,
+            ..KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE)
+        })
+    }
+
+    struct ScriptedSource {
+        now: Instant,
+        queued: VecDeque<(Instant, Event)>,
+    }
+
+    impl ScriptedSource {
+        fn with_gaps(start: Instant, gaps: &[(Duration, Event)]) -> Self {
+            let mut at = start;
+            let queued = gaps
+                .iter()
+                .map(|(gap, event)| {
+                    at += *gap;
+                    (at, event.clone())
+                })
+                .collect();
+            Self { now: start, queued }
+        }
+    }
+
+    impl EventSource for ScriptedSource {
+        fn poll(&mut self, timeout: Duration) -> io::Result<bool> {
+            let deadline = self.now + timeout;
+            match self.queued.front() {
+                Some((at, _)) if *at <= deadline => {
+                    self.now = self.now.max(*at);
+                    Ok(true)
+                }
+                _ => {
+                    self.now = deadline;
+                    Ok(false)
+                }
+            }
+        }
+
+        fn read(&mut self) -> io::Result<Event> {
+            self.queued
+                .pop_front()
+                .map(|(_, event)| event)
+                .ok_or_else(|| io::Error::other("empty scripted source"))
+        }
+
+        fn now(&self) -> Instant {
+            self.now
+        }
+    }
+
+    fn temp_path(label: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "thar-terminal-{label}-{}-{unique}",
+            std::process::id()
+        ))
     }
 
     #[test]
     fn next_midnight_is_computed_exactly() {
-        let now = jiff::civil::date(2026, 11, 15)
-            .at(23, 59, 59, 0)
-            .in_tz("UTC")
-            .expect("valid zoned datetime");
-        assert_eq!(
-            until_next_local_midnight(&now),
-            Some(Duration::from_secs(1))
-        );
-    }
-
-    #[test]
-    fn next_midnight_from_noon_is_twelve_hours() {
-        let now = jiff::civil::date(2026, 11, 15)
-            .at(12, 0, 0, 0)
-            .in_tz("UTC")
-            .expect("valid zoned datetime");
-        assert_eq!(
-            until_next_local_midnight(&now),
-            Some(Duration::from_secs(12 * 60 * 60))
-        );
-    }
-
-    #[test]
-    fn only_the_exact_value_one_triggers_the_panic() {
-        assert!(panic_value_is_trigger(Some("1")));
-        for value in [None, Some(""), Some("0"), Some("true"), Some(" 1")] {
-            assert!(!panic_value_is_trigger(value), "value {value:?}");
+        for ((hour, minute, second), expected) in [((23, 59, 59), 1), ((12, 0, 0), 12 * 60 * 60)] {
+            let now = jiff::civil::date(2026, 11, 15)
+                .at(hour, minute, second, 0)
+                .in_tz("UTC")
+                .expect("valid zoned datetime");
+            assert_eq!(
+                until_next_local_midnight(&now),
+                Some(Duration::from_secs(expected)),
+                "{hour:02}:{minute:02}:{second:02}"
+            );
         }
+    }
+
+    #[test]
+    fn quit_wins_over_later_keys_in_one_drain() {
+        let start = Instant::now();
+        let source = ScriptedSource::with_gaps(start, &[(Duration::from_millis(10), key(' '))]);
+        let mut input = WinInput::new(source);
+        let events = input.events(key('q'), start).expect("events");
+        assert_eq!(events.len(), 2);
+
+        let path = temp_path("quit");
+        std::fs::write(&path, b"one\n").expect("seed");
+        let mut app = App::new(
+            &path,
+            todos_from_lines(["one"]),
+            TodoDate::new(2026, 11, 15).expect("valid date"),
+        );
+        let mut sync = FileSync::new(
+            &path,
+            ReadLimits::DEFAULT,
+            b"one\n".to_vec(),
+            BackupPolicy::None,
+            start,
+        );
+        for (event, at) in events {
+            dispatch_event(&mut app, event, at);
+            process_effects(&mut app, at);
+            sync.apply(&mut app, at);
+            if app.should_quit() {
+                sync.finish(&mut app, at).expect("finish");
+                break;
+            }
+        }
+        assert!(!app.is_dirty());
+        assert!(!app.todos()[0].is_done());
+        assert_eq!(std::fs::read(&path).expect("read"), b"one\n");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_windows_pipeline_pastes_a_burst_in_the_list() {
+        let start = Instant::now();
+        let mut app = App::fixture(["one"]);
+        let source = ScriptedSource::with_gaps(
+            start,
+            &[
+                (Duration::from_millis(1), release('h')),
+                (Duration::from_millis(1), key('l')),
+                (Duration::from_millis(1), release('l')),
+                (Duration::from_millis(1), key('o')),
+                (Duration::from_millis(1), release('o')),
+                (Duration::from_millis(1), key(' ')),
+                (Duration::from_millis(1), release(' ')),
+                (Duration::from_millis(1), key('😀')),
+                (Duration::from_millis(1), release('😀')),
+                (Duration::from_millis(1), key('q')),
+                (Duration::from_millis(1), release('q')),
+            ],
+        );
+        let mut input = WinInput::new(source);
+        let events = input.events(key('h'), start).expect("events");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, Event::Paste("hlo 😀q".to_owned()));
+        for (event, at) in events {
+            dispatch_event(&mut app, event, at);
+        }
+        assert!(!app.should_quit());
+        assert_eq!(app.todos()[1].text, "hlo 😀q");
     }
 }

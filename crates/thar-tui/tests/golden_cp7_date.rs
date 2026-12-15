@@ -22,10 +22,6 @@ use ratatui::style::Color;
 use thar_tui::view;
 use thar_tui::{App, ModalId};
 
-fn app(lines: &[&str]) -> App {
-    App::fixture(lines, 80, 24)
-}
-
 fn draw(app: &App, width: u16, height: u16) -> Vec<String> {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
     terminal
@@ -75,12 +71,12 @@ fn shift_key(code: KeyCode) -> KeyEvent {
 /// A due-tagged todo plus a plain one, so the list has a `None` header and a
 /// focused row behind the overlay.
 fn fixture() -> App {
-    app(&["ship the release +thar due:2024-05-06", "plain follow-up"])
+    App::fixture(&["ship the release +thar due:2024-05-06", "plain follow-up"])
 }
 
 /// Move to the `Custom` row (offset 4) and open the calendar.
 fn open_calendar(app: &mut App) {
-    app.open_modal(ModalId::SetDueDate);
+    app.open_modal(ModalId::SetDueDate, current_time());
     for _ in 0..4 {
         thar_tui::input::handle_key(app, key(KeyCode::Down), current_time());
     }
@@ -95,7 +91,7 @@ fn current_time() -> std::time::Instant {
 fn the_due_date_list_matches_at_80x24() {
     let mut app = fixture();
     app.resize(80, 24);
-    app.open_modal(ModalId::SetDueDate);
+    app.open_modal(ModalId::SetDueDate, current_time());
     let lines = draw(&app, 80, 24);
     let block = modal_block(&lines);
     assert_eq!(block.len(), 11, "{block:#?}");
@@ -208,9 +204,9 @@ fn the_calendar_moves_one_month_with_shift_right_at_100x30() {
 
 #[test]
 fn the_priority_screen_matches_at_80x24() {
-    let mut app = app(&["(B) ship the release", "plain follow-up"]);
+    let mut app = App::fixture(&["(B) ship the release", "plain follow-up"]);
     app.resize(80, 24);
-    app.open_modal(ModalId::SetPriority);
+    app.open_modal(ModalId::SetPriority, current_time());
     let lines = draw(&app, 80, 24);
     let block = modal_block(&lines);
     assert_eq!(block.len(), 12, "{block:#?}");
@@ -228,9 +224,9 @@ fn the_priority_screen_matches_at_80x24() {
 
 #[test]
 fn the_recurrence_base_matches_at_80x24() {
-    let mut app = app(&["water the plants rec:1w", "plain follow-up"]);
+    let mut app = App::fixture(&["water the plants rec:1w", "plain follow-up"]);
     app.resize(80, 24);
-    app.open_modal(ModalId::SetRecurrence);
+    app.open_modal(ModalId::SetRecurrence, current_time());
     let lines = draw(&app, 80, 24);
     let block = modal_block(&lines);
     assert_eq!(block.len(), 10, "{block:#?}");
@@ -246,9 +242,9 @@ fn the_recurrence_base_matches_at_80x24() {
 
 #[test]
 fn the_recurrence_amount_matches_at_80x24() {
-    let mut app = app(&["water the plants rec:1w", "plain follow-up"]);
+    let mut app = App::fixture(&["water the plants rec:1w", "plain follow-up"]);
     app.resize(80, 24);
-    app.open_modal(ModalId::SetRecurrence);
+    app.open_modal(ModalId::SetRecurrence, current_time());
     thar_tui::input::handle_key(&mut app, key(KeyCode::Down), current_time());
     thar_tui::input::handle_key(&mut app, key(KeyCode::Enter), current_time());
     thar_tui::input::handle_key(&mut app, key(KeyCode::Char('3')), current_time());
@@ -265,14 +261,14 @@ fn the_recurrence_amount_matches_at_80x24() {
 
 #[test]
 fn the_tag_editor_matches_at_100x30() {
-    let mut app = app(&[
+    let mut app = App::fixture(&[
         "one +work @office",
         "two +work +personal @office",
         "three +personal",
     ]);
     app.set_range(app.todos().iter().take(2).map(|todo| todo.id).collect());
     app.resize(100, 30);
-    app.open_modal(ModalId::AddProject);
+    app.open_modal(ModalId::AddProject, current_time());
     let lines = draw(&app, 100, 30);
     let block = modal_block(&lines);
     assert_eq!(block.len(), 9, "{block:#?}");
@@ -312,10 +308,10 @@ fn the_tag_editor_matches_at_100x30() {
 
 #[test]
 fn a_context_editor_matches_at_80x24() {
-    let mut app = app(&["one +work @office", "two +work @office @home"]);
+    let mut app = App::fixture(&["one +work @office", "two +work @office @home"]);
     app.set_range(app.todos().iter().take(2).map(|todo| todo.id).collect());
     app.resize(80, 24);
-    app.open_modal(ModalId::AddContext);
+    app.open_modal(ModalId::AddContext, current_time());
     let lines = draw(&app, 80, 24);
     let block = modal_block(&lines);
     assert_eq!(block.len(), 9, "{block:#?}");

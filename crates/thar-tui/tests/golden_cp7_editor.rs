@@ -23,7 +23,7 @@ const FIXTURE: &[&str] = &[
 ];
 
 fn app(lines: &[&str], query: &str) -> App {
-    let mut app = App::fixture(lines, 80, 24);
+    let mut app = App::fixture(lines);
     app.set_query(query);
     app
 }
@@ -70,7 +70,7 @@ fn eighty_by_twenty_four_create_modal_pins_input_suggestions_and_buttons() {
     let make_app = app;
     let mut app = make_app(FIXTURE, "");
     app.resize(80, 24);
-    app.open_modal(ModalId::CreateTodo);
+    app.open_modal(ModalId::CreateTodo, current_time());
     type_text(&mut app, "buy oat milk +th");
     let backend = draw(&app, 80, 24);
 
@@ -170,7 +170,7 @@ fn eighty_by_twenty_four_create_modal_pins_input_suggestions_and_buttons() {
     // Save/Cancel row visible; the popup no longer changes the modal height.
     let mut plain = make_app(FIXTURE, "");
     plain.resize(80, 24);
-    plain.open_modal(ModalId::CreateTodo);
+    plain.open_modal(ModalId::CreateTodo, current_time());
     type_text(&mut plain, "buy oat milk");
     let plain = draw(&plain, 80, 24);
     let buffer = plain.buffer();
@@ -192,7 +192,7 @@ fn eighty_by_twenty_four_create_modal_pins_input_suggestions_and_buttons() {
 fn eighty_by_twenty_four_create_modal_prefills_tags_from_the_search() {
     let mut app = app(FIXTURE, "@work");
     app.resize(80, 24);
-    app.open_modal(ModalId::CreateTodo);
+    app.open_modal(ModalId::CreateTodo, current_time());
     let backend = draw(&app, 80, 24);
 
     let expected: Vec<String> = [
@@ -238,7 +238,7 @@ fn a_hundred_by_thirty_edit_modal_starts_at_the_text_end() {
     let mut app = app(FIXTURE, "");
     app.resize(100, 30);
     app.set_cursor(Some(app.todos()[1].id));
-    app.open_modal(ModalId::EditTodo);
+    app.open_modal(ModalId::EditTodo, current_time());
     let backend = draw(&app, 100, 30);
 
     let expected: Vec<String> = [

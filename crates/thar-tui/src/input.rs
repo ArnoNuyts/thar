@@ -22,11 +22,12 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use thar_core::Priority;
 
 use crate::app::{App, Direction};
+use crate::event::LastClick;
 use crate::layout::checkbox_columns;
 use crate::modal::{Action, ConfirmRequest, ModalId};
 use crate::nav;
 
-pub use crate::event::{DOUBLE_CLICK_WINDOW, LastClick, MouseInput, MouseKind};
+pub use crate::event::{DOUBLE_CLICK_WINDOW, MouseInput, MouseKind};
 
 /// Bounded message when `u` is pressed without update information.
 pub const NO_UPDATE_MESSAGE: &str = "No update available";
@@ -246,47 +247,37 @@ fn track_pointer(app: &mut App, mouse: MouseInput) {
     }
 }
 
-/// Apply a mouse event, returning the click to remember for double-click
-/// detection (or `None` when the event was not a left click).
+/// Apply a mouse event, recording left clicks on the app for double-click
+/// detection.
 ///
 /// Wheel events scroll the viewport only while the list owns focus. A left
 /// click on the action bar maps the clicked segment to its command; a click on
 /// a todo row selects it (shift extends) and focuses the list; clicks on
 /// headers, the search bar and empty space are ignored. A returned command is
 /// the real command for the clicked action-bar item or double-click target.
-pub(crate) fn handle_mouse(
-    app: &mut App,
-    mouse: MouseInput,
-    last_click: Option<LastClick>,
-    now: Instant,
-) -> (Option<LastClick>, Option<Command>) {
+pub(crate) fn handle_mouse(app: &mut App, mouse: MouseInput, now: Instant) -> Option<Command> {
     match mouse.kind {
         MouseKind::WheelUp => {
             if app.search().focused() {
-                return (last_click, None);
+                return None;
             }
             nav::scroll(app, -1);
-            (last_click, None)
+            None
         }
         MouseKind::WheelDown => {
             if app.search().focused() {
-                return (last_click, None);
+                return None;
             }
             nav::scroll(app, 1);
-            (last_click, None)
+            None
         }
-        MouseKind::Move => (last_click, None),
-        MouseKind::LeftClick => left_click(app, mouse, last_click, now),
+        MouseKind::Move => None,
+        MouseKind::LeftClick => left_click(app, mouse, now),
     }
 }
 
-/// Handle a left click and return the click record plus any command.
-fn left_click(
-    app: &mut App,
-    mouse: MouseInput,
-    last_click: Option<LastClick>,
-    now: Instant,
-) -> (Option<LastClick>, Option<Command>) {
+/// Handle a left click and return any command.
+fn left_click(app: &mut App, mouse: MouseInput, now: Instant) -> Option<Command> {
     let layout = app.layout();
     let record = LastClick {
         todo_id: None,
@@ -296,55 +287,55 @@ fn left_click(
     };
 
     if layout.is_action_row(mouse.y) {
-        let command = layout
+        return layout
             .action_item_at_cell(mouse.x, mouse.y)
             .map(|command| match command {
                 // The bar's Menu item follows the same range rule as the keymap.
                 Command::Open(ModalId::TodoMenu) => Command::Open(menu_for(app)),
                 other => other,
             });
-        return (last_click, command);
     }
 
     let Some(relative) = layout.row_at(mouse.y) else {
-        return (Some(record), None);
+        app.set_last_click(record);
+        return None;
     };
     let row = app.offset() + relative;
     let Some(entry) = app.rows().get(row) else {
-        return (Some(record), None);
+        app.set_last_click(record);
+        return None;
     };
     let Some(id) = app.row_todo_id(entry) else {
-        return (Some(record), None);
+        app.set_last_click(record);
+        return None;
     };
 
+    let previous = app.last_click();
     // The Ink list focuses the list on any row click, which blurs the search
     // input without clearing its filter.
     app.blur_search();
     nav::select_row(app, row, mouse.shift);
 
     let double = !mouse.shift
-        && last_click.is_some_and(|previous| {
+        && previous.is_some_and(|previous| {
             now.saturating_duration_since(previous.at) <= DOUBLE_CLICK_WINDOW
                 && (previous.todo_id == Some(id)
                     || (previous.x == mouse.x && previous.y == mouse.y))
         });
+    app.set_last_click(LastClick {
+        todo_id: Some(id),
+        ..record
+    });
 
     // A double-click on the checkbox toggles that todo; on the text it opens
     // the editor.
-    let command = double.then(|| {
+    double.then(|| {
         if clicked_checkbox(app, mouse.x) {
             Command::Toggle
         } else {
             Command::Open(ModalId::EditTodo)
         }
-    });
-    (
-        Some(LastClick {
-            todo_id: Some(id),
-            ..record
-        }),
-        command,
-    )
+    })
 }
 
 /// True for a character that a one-line bracketed paste may insert.
@@ -397,23 +388,15 @@ pub fn handle_paste(app: &mut App, text: &str, now: Instant) {
 
 /// Route one mouse event to the active modal, then to the list.
 ///
-/// Returns the click to remember for double-click detection. A modal that
-/// consumes the event leaves the record unchanged.
-pub fn handle_mouse_event(
-    app: &mut App,
-    mouse: MouseInput,
-    last_click: Option<LastClick>,
-    now: Instant,
-) -> Option<LastClick> {
+/// A modal that consumes the event leaves the recorded click unchanged.
+pub fn handle_mouse_event(app: &mut App, mouse: MouseInput, now: Instant) {
     track_pointer(app, mouse);
     if app.handle_modal_mouse(mouse, now) {
-        return last_click;
+        return;
     }
-    let (next, command) = handle_mouse(app, mouse, last_click, now);
-    if let Some(command) = command {
+    if let Some(command) = handle_mouse(app, mouse, now) {
         apply(app, command, now);
     }
-    next
 }
 
 /// Insert pasted text at the query cursor and rebuild once.
@@ -453,11 +436,11 @@ pub fn apply(app: &mut App, command: Command, now: Instant) {
         Command::ExtendPageDown => nav::move_cursor(app, 5, true),
         Command::Home => nav::select_first(app),
         Command::End => nav::select_last(app),
-        Command::ToggleHiddenView => app.toggle_hidden_view(),
+        Command::ToggleHiddenView => app.toggle_hidden_view(now),
         Command::ClearRange => nav::clear_range(app),
         Command::ExtendUp => nav::move_cursor(app, -1, true),
         Command::ExtendDown => nav::move_cursor(app, 1, true),
-        Command::Open(id) => app.open_modal(id),
+        Command::Open(id) => app.open_modal(id, now),
         Command::Toggle => {
             let ids = app.selected_ids();
             app.toggle_ids(&ids, now);
@@ -532,7 +515,7 @@ mod tests {
     }
 
     fn app(lines: &[&str]) -> App {
-        App::fixture(lines, 40, 10)
+        App::fixture_with_size(lines, 40, 10)
     }
 
     #[test]
@@ -705,14 +688,14 @@ mod tests {
         // Rows: None header at screen row 1, todo 1 at row 2, todo 2 at row 3.
         let now = now();
         let mouse = MouseInput::at(MouseKind::LeftClick, 3, 2);
-        let (last, command) = handle_mouse(&mut app, mouse, None, now);
+        let command = handle_mouse(&mut app, mouse, now);
         assert_eq!(command, None);
         assert_eq!(
             app.selected_todo().map(|todo| todo.text.as_str()),
             Some("two")
         );
 
-        let (_, command) = handle_mouse(&mut app, mouse, last, now + Duration::from_millis(100));
+        let command = handle_mouse(&mut app, mouse, now + Duration::from_millis(100));
         assert_eq!(command, Some(Command::Toggle));
     }
 
@@ -720,12 +703,7 @@ mod tests {
     fn clicking_a_context_header_does_not_move_the_cursor() {
         let mut app = app(&["one @home"]);
         let before = app.cursor();
-        handle_mouse(
-            &mut app,
-            MouseInput::at(MouseKind::LeftClick, 0, 0),
-            None,
-            now(),
-        );
+        handle_mouse(&mut app, MouseInput::at(MouseKind::LeftClick, 0, 0), now());
         assert_eq!(app.cursor(), before);
     }
 
@@ -842,7 +820,7 @@ mod tests {
     #[test]
     fn an_open_modal_owns_the_key_before_the_list_keymap() {
         let mut app = app(&["one"]);
-        app.open_modal(ModalId::CreateTodo);
+        app.open_modal(ModalId::CreateTodo, now());
         handle_key(&mut app, key(KeyCode::Char('q'), KeyModifiers::NONE), now());
         assert!(!app.should_quit());
         assert!(app.modals().is_open());

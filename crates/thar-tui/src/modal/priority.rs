@@ -180,10 +180,6 @@ mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use thar_core::Priority;
 
-    fn app(lines: &[&str]) -> App {
-        App::fixture(lines, 80, 24)
-    }
-
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
@@ -199,13 +195,13 @@ mod tests {
 
     #[test]
     fn options_are_a_to_f_and_unset_only_with_a_priority() {
-        let plain = app(&["task"]);
+        let plain = App::fixture(&["task"]);
         let modal = SetPriorityModal::new(&plain);
         assert_eq!(modal.body_rows(), 6);
         assert_eq!(modal.label(0), "A");
         assert_eq!(modal.label(5), "F");
 
-        let prioritized = app(&["(B) task"]);
+        let prioritized = App::fixture(&["(B) task"]);
         let modal = SetPriorityModal::new(&prioritized);
         assert_eq!(modal.body_rows(), 7);
         assert_eq!(modal.label(6), "Unset");
@@ -214,7 +210,7 @@ mod tests {
 
     #[test]
     fn up_and_down_wrap() {
-        let app = app(&["task"]);
+        let app = App::fixture(&["task"]);
         let mut modal = SetPriorityModal::new(&app);
         modal.handle_key(key(KeyCode::Up));
         assert_eq!(modal.selected, 5);
@@ -224,7 +220,7 @@ mod tests {
 
     #[test]
     fn enter_applies_the_highlighted_priority() {
-        let app = app(&["task"]);
+        let app = App::fixture(&["task"]);
         let ids = vec![app.todos()[0].id];
         let mut modal = SetPriorityModal::new(&app);
         assert_eq!(
@@ -247,7 +243,7 @@ mod tests {
 
     #[test]
     fn unset_clears_the_priority() {
-        let app = app(&["(B) task"]);
+        let app = App::fixture(&["(B) task"]);
         let ids = vec![app.todos()[0].id];
         let mut modal = SetPriorityModal::new(&app);
         modal.handle_key(key(KeyCode::Up));
@@ -262,7 +258,7 @@ mod tests {
 
     #[test]
     fn escape_closes() {
-        let app = app(&["task"]);
+        let app = App::fixture(&["task"]);
         let mut modal = SetPriorityModal::new(&app);
         assert!(matches!(
             modal.handle_key(key(KeyCode::Esc)),
@@ -277,7 +273,7 @@ mod tests {
 
     #[test]
     fn mouse_rows_hover_and_click() {
-        let app = app(&["task"]);
+        let app = App::fixture(&["task"]);
         let ids = vec![app.todos()[0].id];
         let mut modal = SetPriorityModal::new(&app);
         let rect =
@@ -300,8 +296,11 @@ mod tests {
 
     #[test]
     fn the_screen_renders_the_list_and_the_shortcut_order() {
-        let mut app = app(&["(B) task"]);
-        app.open_modal(crate::modal::ModalId::SetPriority);
+        let mut app = App::fixture(&["(B) task"]);
+        app.open_modal(
+            crate::modal::ModalId::SetPriority,
+            std::time::Instant::now(),
+        );
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
         terminal
             .draw(|frame| crate::view::render(frame, &app))

@@ -733,8 +733,7 @@ revert.
     bytes, 0 diffs, 3 mutations + 3 guard probes; `port:contract:parse`: 28
     records / 3 931 057 bytes, 0 diffs, 4 mutations caught.
   - `cargo fmt --check`, `cargo clippy --locked -D warnings`, `cargo test
-    --locked --workspace --all-features` (140 + 32 + 13 + 3 + 41 + 9 tests)
-    green.
+    --locked --workspace --all-features` green.
   - WASM **84 632 bytes raw / 37 292 bytes gzip** after wasm-opt (budget
     250 KB / 100 KB).
   - `npm run check`, `npm test` and `npm run doctor -- --scope changed`
@@ -878,7 +877,7 @@ undo/redo commands, while the modal screens arrive in parallel workstreams.
   screen id. `view/overlay.rs` draws whatever the stack holds. A screen the
   host cannot build (the update screen without a model) shows one bounded
   message; `Confirm` is opened with its request instead of by id.
-- **Tests and evidence.** `thar-store` 11 unit tests (atomic replace + mode,
+- **Tests and evidence.** `thar-store` unit tests (atomic replace + mode,
   backup-once, external-edit refusal, deleted-target refusal, append, ensure);
   `thar-tui` app/history tests (stable ids, one-step group, undo/redo,
   recurrence copy, debounce); PTY tests for toggle + backup, undo restoring the
@@ -1191,11 +1190,12 @@ Jobs:
   macos-26 arm64), whose hosted pool is capacity-constrained and drops queued
   jobs at the timeout; macOS 15 still exercises Darwin's PTY layer.
   `portable-pty` and `vt100` are dev-dependencies only.
-- **windows** (windows-latest): `cargo check --locked -p thar-cli
-  --all-targets`, then `cargo test --locked -p thar-cli --tests` (the ConPTY,
-  startup, loader, write-safety and CLI integration suites; the Unix PTY target
-  is `#![cfg(unix)]` and therefore empty on Windows) and `cargo test --locked
-  --workspace --lib`.
+- **windows** (windows-latest): `cargo test --locked -p thar-cli --tests` (the
+  ConPTY, startup, loader, write-safety and CLI integration suites plus the
+  `thar-cli` lib unit tests; the Unix PTY target is `#![cfg(unix)]` and
+  therefore empty on Windows) and `cargo test --locked --workspace --lib
+  --exclude thar-cli` (the other workspace unit tests, since `thar-cli`'s lib
+  tests already run with its `--tests` target).
 - **wasm** (ubuntu):
   - installs Rust 1.99.1 + `wasm32-unknown-unknown` (`dtolnay/rust-toolchain`);
   - caches with `Swatinem/rust-cache@v2` (key `wasm`);
@@ -1250,10 +1250,21 @@ surface 84 632 / 37 292.
 Profile-flag effect, measured once in Rust run 49362973426 on `ead55f9` from
 the `thar-wasm` artifact's `wasm-size-compare.txt` (recorded here instead of
 re-run on every CI build): wasm-bindgen with `--no-opt` produced 135 414 bytes
-raw / 43 112 gzip; `wasm-opt -O` produced 84 945 / 37 253; the custom profile
-flags produced 84 945 / 37 261; and the built package was 84 945 / 37 250 with
-`package_matches_profile_flags=yes`. Relative to `--no-opt`, the profile-flagged
-optimizer output saves 50 469 bytes raw / 5 851 bytes gzip.
+raw; `wasm-opt -O` produced 84 945 bytes raw; the custom profile flags also
+produced 84 945 bytes raw; and the built package was 84 945 bytes with
+`package_matches_profile_flags=yes`. The gzip figures from that run used
+`gzip -9 -c <file>`, which stores the input filename and mtime in the header,
+so their 25-byte spread (37 250, 37 253, 37 261) was metadata rather than
+module content. Re-measured locally on `ead55f9` with deterministic
+`gzip -9 -n -c` (stdin/stdout, binaryen 130): `--no-opt` is 135 414 raw /
+43 094 gzip; plain `-O` is 84 915 / 37 040; and the custom flags are
+byte-identical at 84 915 / 37 040. The raw sizes are identical, so the custom
+flags give no gain over plain `-O`; binaryen 117 and 130 both accept the module
+without explicit feature enables (with 117, plain `-O` is even smaller:
+84 963 / 37 235 vs 85 089 / 37 415). The custom flags were therefore dropped
+from `crates/thar-wasm/Cargo.toml` in favour of wasm-pack's default `-O`.
+Relative to `--no-opt`, the optimized output saves 50 499 bytes raw / 6 054
+bytes gzip locally.
 
 ### 9.2 Add in later phases
 

@@ -16,10 +16,6 @@ use ratatui::style::Color;
 use thar_tui::modal::geometry;
 use thar_tui::{App, ConfirmRequest, InstallKind, UpdateModel, view};
 
-fn app(lines: &[&str]) -> App {
-    App::fixture(lines, 80, 24)
-}
-
 fn draw(app: &App, width: u16, height: u16) -> TestBackend {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
     terminal
@@ -100,9 +96,9 @@ fn current_time() -> std::time::Instant {
 
 #[test]
 fn eighty_by_twenty_four_pins_the_single_todo_menu() {
-    let mut app = app(&["one", "two"]);
+    let mut app = App::fixture(&["one", "two"]);
     app.resize(80, 24);
-    app.open_modal(thar_tui::ModalId::TodoMenu);
+    app.open_modal(thar_tui::ModalId::TodoMenu, current_time());
     let backend = draw(&app, 80, 24);
     let rect = modal_area(&app);
     assert_eq!((rect.area.x, rect.area.y), (20, 2));
@@ -150,16 +146,16 @@ fn eighty_by_twenty_four_pins_the_single_todo_menu() {
 
 #[test]
 fn eighty_by_twenty_four_hides_todo_commands_without_a_selection() {
-    let mut filtered = app(&["one", "two"]);
+    let mut filtered = App::fixture(&["one", "two"]);
     filtered.set_query("no-match");
-    let hidden = app(&["one h:1", "two h:1"]);
+    let hidden = App::fixture(&["one h:1", "two h:1"]);
 
     // The three ways the app can have no selected todo: an empty list, a
     // filter that matches nothing, and a view where every todo is hidden.
-    for mut case in [app(&[]), filtered, hidden] {
+    for mut case in [App::fixture(std::iter::empty::<&str>()), filtered, hidden] {
         assert!(case.selected_todo().is_none());
         case.resize(80, 24);
-        case.open_modal(thar_tui::ModalId::TodoMenu);
+        case.open_modal(thar_tui::ModalId::TodoMenu, current_time());
         let backend = draw(&case, 80, 24);
         let rect = modal_area(&case);
         assert_eq!((rect.area.x, rect.area.y), (20, 7));
@@ -198,10 +194,10 @@ fn eighty_by_twenty_four_hides_todo_commands_without_a_selection() {
 
 #[test]
 fn one_hundred_by_thirty_pins_the_multi_select_menu() {
-    let mut app = app(&["one", "two", "three"]);
+    let mut app = App::fixture(&["one", "two", "three"]);
     app.resize(100, 30);
     app.set_range(vec![app.todos()[0].id, app.todos()[1].id]);
-    app.open_modal(thar_tui::ModalId::MultiSelectMenu);
+    app.open_modal(thar_tui::ModalId::MultiSelectMenu, current_time());
     let backend = draw(&app, 100, 30);
     let rect = modal_area(&app);
     assert_eq!((rect.area.x, rect.area.y), (25, 8));
@@ -239,7 +235,7 @@ fn one_hundred_by_thirty_pins_the_multi_select_menu() {
 
 #[test]
 fn one_hundred_by_thirty_pins_the_archive_confirmation() {
-    let mut app = app(&["x 2026-11-01 done", "open"]);
+    let mut app = App::fixture(&["x 2026-11-01 done", "open"]);
     app.resize(100, 30);
     app.apply_action(
         thar_tui::Action::Confirm(ConfirmRequest::archive()),
@@ -268,7 +264,7 @@ fn one_hundred_by_thirty_pins_the_archive_confirmation() {
 
 #[test]
 fn eighty_by_twenty_four_pins_the_delete_confirmation() {
-    let mut app = app(&["one", "two"]);
+    let mut app = App::fixture(&["one", "two"]);
     app.resize(80, 24);
     let ids = vec![app.todos()[0].id, app.todos()[1].id];
     app.apply_action(
@@ -296,7 +292,7 @@ fn eighty_by_twenty_four_pins_the_delete_confirmation() {
 
 #[test]
 fn eighty_by_twenty_four_wraps_the_single_delete_message_without_truncation() {
-    let mut app = app(&["one"]);
+    let mut app = App::fixture(&["one"]);
     app.resize(80, 24);
     let ids = vec![app.todos()[0].id];
     app.apply_action(
@@ -333,7 +329,7 @@ fn eighty_by_twenty_four_wraps_the_single_delete_message_without_truncation() {
 
 #[test]
 fn one_hundred_by_thirty_pins_the_update_screen() {
-    let mut app = app(&["one"]);
+    let mut app = App::fixture(&["one"]);
     app.resize(100, 30);
     app.set_update_model(Some(UpdateModel {
         current_version: "0.4.0".to_owned(),
@@ -343,7 +339,7 @@ fn one_hundred_by_thirty_pins_the_update_screen() {
         release_url: "https://github.com/ArnoNuyts/thar/releases/tag/v0.5.0".to_owned(),
         can_self_update: true,
     }));
-    app.open_modal(thar_tui::ModalId::Update);
+    app.open_modal(thar_tui::ModalId::Update, current_time());
     let backend = draw(&app, 100, 30);
     let rect = modal_area(&app);
     assert_eq!((rect.area.width, rect.area.x), (70, 15));
@@ -383,7 +379,7 @@ fn one_hundred_by_thirty_pins_the_update_screen() {
 
 #[test]
 fn eighty_by_twenty_four_update_keeps_the_buttons_inside_the_frame() {
-    let mut app = app(&["one"]);
+    let mut app = App::fixture(&["one"]);
     app.resize(80, 24);
     app.set_update_model(Some(UpdateModel {
         current_version: "0.4.0".to_owned(),
@@ -393,7 +389,7 @@ fn eighty_by_twenty_four_update_keeps_the_buttons_inside_the_frame() {
         release_url: "https://github.com/ArnoNuyts/thar/releases/tag/v0.5.0".to_owned(),
         can_self_update: true,
     }));
-    app.open_modal(thar_tui::ModalId::Update);
+    app.open_modal(thar_tui::ModalId::Update, current_time());
     let backend = draw(&app, 80, 24);
     let rect = modal_area(&app);
     let screen = screen_lines(&backend);
@@ -412,7 +408,7 @@ fn eighty_by_twenty_four_update_keeps_the_buttons_inside_the_frame() {
 
 #[test]
 fn the_update_screen_hides_update_now_for_ephemeral_installs() {
-    let mut app = app(&["one"]);
+    let mut app = App::fixture(&["one"]);
     app.resize(100, 30);
     app.set_update_model(Some(UpdateModel {
         install_kind: InstallKind::Npx,
@@ -420,7 +416,7 @@ fn the_update_screen_hides_update_now_for_ephemeral_installs() {
         can_self_update: false,
         ..UpdateModel::default()
     }));
-    app.open_modal(thar_tui::ModalId::Update);
+    app.open_modal(thar_tui::ModalId::Update, current_time());
     let backend = draw(&app, 100, 30);
     let screen = screen_lines(&backend).join("\n");
     assert!(screen.contains("Install method: npx (ephemeral)"));

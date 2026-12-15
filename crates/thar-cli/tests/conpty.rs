@@ -12,6 +12,7 @@ mod session;
 #[path = "support/mod.rs"]
 mod support;
 
+use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -47,6 +48,20 @@ fn char_event(character: char) -> String {
     key_event(0, 0, u32::from(character), 0)
 }
 
+fn open_with(contents: &str) -> (TempDir, PathBuf, Session) {
+    let directory = TempDir::new("conpty");
+    let path = directory.write("todo.txt", contents.as_bytes());
+    let mut session = Session::open(&path);
+    session.wait_todo_text("one");
+    (directory, path, session)
+}
+
+fn quit_and_read(session: &mut Session, path: &Path) -> String {
+    session.send(char_event('q').as_bytes());
+    assert_eq!(session.wait_exit(TIMEOUT).exit_code(), 0);
+    std::fs::read_to_string(path).expect("read saved file")
+}
+
 /// The exact first screen row for a search bar holding `query` at [`COLS`].
 fn search_row(query: &str) -> String {
     let mut row = format!(" / {query}");
@@ -57,10 +72,7 @@ fn search_row(query: &str) -> String {
 
 #[test]
 fn a_multiline_paste_with_smart_quotes_is_one_paste() {
-    let directory = TempDir::new("conpty-paste");
-    let path = directory.write("todo.txt", b"one\n");
-    let mut session = Session::open(&path);
-    session.wait_todo_text("one");
+    let (_directory, path, mut session) = open_with("one\n");
 
     let paste = "“ab” one\nline two — x\nthird …\n";
     session.send(paste.as_bytes());
@@ -69,9 +81,7 @@ fn a_multiline_paste_with_smart_quotes_is_one_paste() {
         session.wait_todo_text(line);
     }
 
-    session.send(char_event('q').as_bytes());
-    assert_eq!(session.wait_exit(TIMEOUT).exit_code(), 0);
-    let saved = std::fs::read_to_string(&path).expect("read saved file");
+    let saved = quit_and_read(&mut session, &path);
     let lines: Vec<&str> = saved.lines().collect();
     assert_eq!(lines.len(), 4, "unexpected saved file: {saved:?}");
     assert_eq!(lines[0], "one", "unexpected saved file: {saved:?}");
@@ -85,10 +95,7 @@ fn a_multiline_paste_with_smart_quotes_is_one_paste() {
 
 #[test]
 fn a_paste_over_one_kib_keeps_every_line_and_space() {
-    let directory = TempDir::new("conpty-long-paste");
-    let path = directory.write("todo.txt", b"one\n");
-    let mut session = Session::open(&path);
-    session.wait_todo_text("one");
+    let (_directory, path, mut session) = open_with("one\n");
 
     let lines: Vec<String> = (0..12)
         .map(|index| format!(
@@ -105,9 +112,7 @@ fn a_paste_over_one_kib_keeps_every_line_and_space() {
     session.wait_no_text("Paste Multiple Todos");
     session.wait_todo_text("line 11 with enough words");
 
-    session.send(char_event('q').as_bytes());
-    assert_eq!(session.wait_exit(TIMEOUT).exit_code(), 0);
-    let saved = std::fs::read_to_string(&path).expect("read saved file");
+    let saved = quit_and_read(&mut session, &path);
     let saved_lines: Vec<&str> = saved.lines().collect();
     assert_eq!(saved_lines.len(), lines.len() + 1, "{saved:?}");
     assert_eq!(saved_lines[0], "one");
@@ -121,17 +126,12 @@ fn a_paste_over_one_kib_keeps_every_line_and_space() {
 
 #[test]
 fn an_emoji_before_an_em_dash_keeps_the_dash() {
-    let directory = TempDir::new("conpty-emoji");
-    let path = directory.write("todo.txt", b"one\n");
-    let mut session = Session::open(&path);
-    session.wait_todo_text("one");
+    let (_directory, path, mut session) = open_with("one\n");
 
     session.send("emoji 😀— done\n".as_bytes());
     session.wait_todo_text("emoji");
 
-    session.send(char_event('q').as_bytes());
-    assert_eq!(session.wait_exit(TIMEOUT).exit_code(), 0);
-    let saved = std::fs::read_to_string(&path).expect("read saved file");
+    let saved = quit_and_read(&mut session, &path);
     assert!(
         saved.lines().any(|line| line.ends_with("emoji 😀— done")),
         "the em dash after the emoji was lost: {saved:?}"
@@ -140,17 +140,12 @@ fn an_emoji_before_an_em_dash_keeps_the_dash() {
 
 #[test]
 fn a_tab_inside_a_paste_stays_in_the_todo() {
-    let directory = TempDir::new("conpty-tab");
-    let path = directory.write("todo.txt", b"one\n");
-    let mut session = Session::open(&path);
-    session.wait_todo_text("one");
+    let (_directory, path, mut session) = open_with("one\n");
 
     session.send("alpha\tbeta gamma\n".as_bytes());
     session.wait_todo_text("alpha");
 
-    session.send(char_event('q').as_bytes());
-    assert_eq!(session.wait_exit(TIMEOUT).exit_code(), 0);
-    let saved = std::fs::read_to_string(&path).expect("read saved file");
+    let saved = quit_and_read(&mut session, &path);
     assert!(
         saved
             .lines()
@@ -161,10 +156,7 @@ fn a_tab_inside_a_paste_stays_in_the_todo() {
 
 #[test]
 fn cafe_rollover_types_each_character_once() {
-    let directory = TempDir::new("conpty-rollover");
-    let path = directory.write("todo.txt", b"one\n");
-    let mut session = Session::open(&path);
-    session.wait_todo_text("one");
+    let (_directory, path, mut session) = open_with("one\n");
 
     session.send(char_event('n').as_bytes());
     session.wait_text("Create new todo");
@@ -185,13 +177,7 @@ fn cafe_rollover_types_each_character_once() {
     session.wait_no_text("Create new todo");
     session.wait_todo_text("café");
 
-    session.send(char_event('q').as_bytes());
-    assert_eq!(session.wait_exit(TIMEOUT).exit_code(), 0);
-    let saved = std::fs::read_to_string(&path).expect("read saved file");
-    assert!(
-        !saved.contains("caféé"),
-        "the accented key was doubled: {saved:?}"
-    );
+    let saved = quit_and_read(&mut session, &path);
     assert!(
         saved.lines().any(|line| line.ends_with("café")),
         "missing typed todo: {saved:?}"
@@ -200,10 +186,7 @@ fn cafe_rollover_types_each_character_once() {
 
 #[test]
 fn an_altgr_character_is_normalized_and_not_duplicated() {
-    let directory = TempDir::new("conpty-altgr");
-    let path = directory.write("todo.txt", b"one\n");
-    let mut session = Session::open(&path);
-    session.wait_todo_text("one");
+    let (_directory, path, mut session) = open_with("one\n");
 
     session.send(char_event('/').as_bytes());
     session.wait_row(0, &search_row(""));
@@ -233,16 +216,57 @@ fn an_altgr_character_is_normalized_and_not_duplicated() {
     session.send(escape.as_bytes());
     session.send(escape.as_bytes());
     session.wait_no_text(" / @");
-    session.send(char_event('q').as_bytes());
-    assert_eq!(session.wait_exit(TIMEOUT).exit_code(), 0);
+    let _ = quit_and_read(&mut session, &path);
+}
+
+#[test]
+fn rolled_over_modifiers_do_not_type_an_extra_character() {
+    let (_directory, path, mut session) = open_with("one\n");
+
+    session.send(char_event('/').as_bytes());
+    session.wait_row(0, &search_row(""));
+
+    let mut shift_rollover = win32_key(0, 0, u32::from('2'), true, SHIFT_PRESSED);
+    shift_rollover.push_str(&win32_key(0, 0, u32::from(' '), true, 0));
+    shift_rollover.push_str(&win32_key(0, 0, u32::from('é'), false, 0));
+    shift_rollover.push_str(&win32_key(0, 0, u32::from(' '), false, 0));
+    session.send(shift_rollover.as_bytes());
+    session.wait_row(0, &search_row("2 "));
+
+    let escape = key_event(VK_ESCAPE, SCAN_ESCAPE, u32::from('\x1b'), 0);
+    session.send(escape.as_bytes());
+    session.send(escape.as_bytes());
+    session.wait_no_text(" / 2 ");
+    session.send(char_event('/').as_bytes());
+    session.wait_row(0, &search_row(""));
+
+    let mut altgr_rollover = win32_key(
+        0,
+        0,
+        u32::from('@'),
+        true,
+        LEFT_CTRL_PRESSED | RIGHT_ALT_PRESSED,
+    );
+    altgr_rollover.push_str(&win32_key(0, 0, u32::from('a'), true, 0));
+    altgr_rollover.push_str(&win32_key(0, 0, u32::from('à'), false, 0));
+    altgr_rollover.push_str(&win32_key(0, 0, u32::from('a'), false, 0));
+    session.send(altgr_rollover.as_bytes());
+    session.wait_row(0, &search_row("@a"));
+    assert!(
+        !session.snapshot().text.contains('à'),
+        "the AltGr release must not type a second character:\n{}",
+        session.snapshot().text
+    );
+
+    session.send(escape.as_bytes());
+    session.send(escape.as_bytes());
+    session.wait_no_text(" / @a");
+    let _ = quit_and_read(&mut session, &path);
 }
 
 #[test]
 fn shift_tab_moves_the_selection_in_the_delete_confirmation() {
-    let directory = TempDir::new("conpty-shift-tab");
-    let path = directory.write("todo.txt", b"one\ntwo\n");
-    let mut session = Session::open(&path);
-    session.wait_todo_text("one");
+    let (_directory, path, mut session) = open_with("one\ntwo\n");
 
     // Delete opens the confirmation with Confirm selected; Shift+Tab moves
     // backwards to Cancel, so Enter cancels without touching the file.
@@ -266,10 +290,5 @@ fn shift_tab_moves_the_selection_in_the_delete_confirmation() {
     session.wait_no_todo_text("one");
     session.wait_todo_text("two");
 
-    session.send(char_event('q').as_bytes());
-    assert_eq!(session.wait_exit(TIMEOUT).exit_code(), 0);
-    assert_eq!(
-        std::fs::read_to_string(&path).expect("read saved file"),
-        "two\n"
-    );
+    assert_eq!(quit_and_read(&mut session, &path), "two\n");
 }

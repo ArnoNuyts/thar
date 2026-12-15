@@ -335,10 +335,6 @@ mod tests {
     use std::time::Instant;
     use thar_core::TodoDate;
 
-    fn app(lines: &[&str]) -> App {
-        App::fixture(lines, 80, 24)
-    }
-
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
@@ -361,7 +357,7 @@ mod tests {
 
     #[test]
     fn relative_rows_resolve_from_today() {
-        let app = app(&["task"]);
+        let app = App::fixture(&["task"]);
         let mut modal = SetDateModal::new(&app, DateKind::Due);
         assert_eq!(modal.selected_label(), "Today");
 
@@ -392,7 +388,7 @@ mod tests {
 
     #[test]
     fn next_month_clamps_a_month_end() {
-        let mut app = app(&["task"]);
+        let mut app = App::fixture(&["task"]);
         app.set_today("2024-01-31".parse::<TodoDate>().expect("valid"));
         let mut modal = SetDateModal::new(&app, DateKind::Due);
         for _ in 0..3 {
@@ -407,14 +403,14 @@ mod tests {
 
     #[test]
     fn reset_is_only_offered_when_the_reference_has_the_tag() {
-        let plain = app(&["task"]);
+        let plain = App::fixture(&["task"]);
         let mut modal = SetDateModal::new(&plain, DateKind::Due);
         assert_eq!(modal.body_rows(), 5);
         // Up from Today wraps to Custom, not Reset.
         modal.handle_key(key(KeyCode::Up));
         assert_eq!(modal.selected_label(), "Custom");
 
-        let tagged = app(&["task due:2024-05-06 t:2024-05-07"]);
+        let tagged = App::fixture(&["task due:2024-05-06 t:2024-05-07"]);
         let mut modal = SetDateModal::new(&tagged, DateKind::Due);
         assert_eq!(modal.body_rows(), 6);
         modal.handle_key(key(KeyCode::Up));
@@ -432,7 +428,7 @@ mod tests {
 
     #[test]
     fn escape_closes_the_list_step_and_the_calendar_step_returns() {
-        let app = app(&["task"]);
+        let app = App::fixture(&["task"]);
         let mut modal = SetDateModal::new(&app, DateKind::Due);
         for _ in 0..4 {
             modal.handle_key(key(KeyCode::Down));
@@ -460,7 +456,7 @@ mod tests {
 
     #[test]
     fn the_custom_step_starts_on_the_existing_tag_date() {
-        let app = app(&["task due:2024-02-29 t:not-a-date"]);
+        let app = App::fixture(&["task due:2024-02-29 t:not-a-date"]);
         let mut modal = SetDateModal::new(&app, DateKind::Due);
         modal.selected = 4;
         modal.handle_key(key(KeyCode::Enter));
@@ -478,7 +474,7 @@ mod tests {
 
     #[test]
     fn the_calendar_submits_with_enter() {
-        let app = app(&["task"]);
+        let app = App::fixture(&["task"]);
         let mut modal = SetDateModal::new(&app, DateKind::Due);
         modal.selected = 4;
         modal.handle_key(key(KeyCode::Enter));
@@ -494,7 +490,7 @@ mod tests {
 
     #[test]
     fn mouse_hover_moves_and_click_applies_a_relative_row() {
-        let app = app(&["task"]);
+        let app = App::fixture(&["task"]);
         let mut modal = SetDateModal::new(&app, DateKind::Due);
         let rect = crate::modal::geometry::for_modal(Rect::new(0, 0, 80, 24), &modal);
         // Body row 2 is Next Week.
@@ -527,8 +523,8 @@ mod tests {
 
     #[test]
     fn the_screen_renders_both_steps() {
-        let mut app = app(&["task due:2024-05-06"]);
-        app.open_modal(crate::modal::ModalId::SetDueDate);
+        let mut app = App::fixture(&["task due:2024-05-06"]);
+        app.open_modal(crate::modal::ModalId::SetDueDate, Instant::now());
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
         terminal
             .draw(|frame| crate::view::render(frame, &app))
@@ -568,7 +564,7 @@ mod tests {
 
     #[test]
     fn the_modal_has_the_expected_identity_and_toast_is_never_used() {
-        let plain = app(&["task"]);
+        let plain = App::fixture(&["task"]);
         let due = SetDateModal::new(&plain, DateKind::Due);
         assert_eq!(due.id(), crate::modal::ModalId::SetDueDate);
         assert_eq!(due.title(), "Set Due Date");
@@ -576,8 +572,8 @@ mod tests {
         assert_eq!(threshold.id(), crate::modal::ModalId::SetThresholdDate);
         assert_eq!(threshold.title(), "Set Threshold Date");
         // Opening a screen does not show a toast; the host owns messages.
-        let mut opened = app(&["task"]);
-        opened.open_modal(crate::modal::ModalId::SetDueDate);
+        let mut opened = App::fixture(&["task"]);
+        opened.open_modal(crate::modal::ModalId::SetDueDate, Instant::now());
         assert!(opened.toast_message(Instant::now()).is_none());
     }
 }

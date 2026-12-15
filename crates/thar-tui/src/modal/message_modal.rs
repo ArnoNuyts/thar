@@ -1,8 +1,7 @@
 //! Shared layout helpers for the message-and-buttons modals.
 //!
 //! The confirmation and update screens both wrap message lines above one
-//! button row, so they share the same content width, row placement and line
-//! renderer.
+//! button row, so they share row placement and the line renderer.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -10,13 +9,7 @@ use ratatui::style::Style;
 use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
 
-use crate::modal::ModalWidth;
-use crate::modal::geometry::{self, ModalRect};
-
-/// Usable text width inside a modal box.
-pub(crate) fn content_width(width: ModalWidth, terminal_width: u16) -> u16 {
-    geometry::content_width(width, terminal_width)
-}
+use crate::modal::geometry::ModalRect;
 
 /// Body row of the button row below `lines` wrapped message lines.
 ///

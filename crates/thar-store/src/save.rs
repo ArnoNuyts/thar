@@ -100,7 +100,8 @@ fn read_current(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
         Err(error) => return Err(error),
     };
     let mut bytes = Vec::new();
-    file.take(limit as u64).read_to_end(&mut bytes)?;
+    file.take(u64::try_from(limit).unwrap_or(u64::MAX))
+        .read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 

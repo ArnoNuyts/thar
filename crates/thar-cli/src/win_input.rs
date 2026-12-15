@@ -3,17 +3,21 @@
 use std::io;
 use std::time::{Duration, Instant};
 
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use thar_tui::App;
-use thar_tui::event::LastClick;
-
-use crate::terminal::dispatch_event;
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
+};
 
 /// Minimum printable presses in one burst that are a paste.
 const BURST_PASTE_MIN: usize = 3;
 
 /// Longest wait for the next key while a burst is in progress.
-pub(crate) const BURST_GAP: Duration = Duration::from_millis(30);
+const BURST_GAP: Duration = Duration::from_millis(30);
+
+/// Longest press-to-release time that can still be part of a paste.
+const PASTE_HOLD_MAX: Duration = Duration::from_millis(5);
+
+/// Backstop for an endless stream of key events.
+const DRAIN_CAP: Duration = Duration::from_secs(5);
 
 /// Pending presses older than this are dropped when the next key is decoded.
 const STALE_KEY: Duration = Duration::from_secs(1);
@@ -55,7 +59,7 @@ impl EventSource for CrosstermSource {
 /// keymap reads Ctrl or Alt as a command, so the pair is stripped for
 /// non-alphanumeric characters (where AltGr produces symbols) and kept for
 /// ASCII letters and digits so shortcuts such as `Ctrl+Alt+q` survive.
-pub(crate) fn normalize(mut key: KeyEvent) -> KeyEvent {
+fn normalize(mut key: KeyEvent) -> KeyEvent {
     if let KeyCode::Char(character) = key.code
         && !character.is_control()
         && !character.is_ascii_alphanumeric()
@@ -85,21 +89,29 @@ struct Press {
     modifiers: KeyModifiers,
 }
 
+enum Decoded {
+    Event(Event),
+    Released(Duration),
+    Ignored,
+}
+
 /// Session-scoped decoder for Windows key events.
 ///
 /// conhost reports Alt+numpad characters as a lone `Release` of the composed
 /// character. Presses are tracked with their timestamp so ordinary key-ups are
-/// dropped, stale presses expire before a lone release arrives, and an
-/// unmatched non-ASCII release is promoted to a press only when no shifted or
-/// AltGr press swallowed it.
+/// dropped, stale presses expire, and an unmatched non-ASCII release is
+/// promoted to a press only when no shifted or AltGr press swallowed it.
+/// Known limits: a non-ASCII key held past [`STALE_KEY`] is forgotten before
+/// its release, so the release types again; a lone Alt+numpad release while a
+/// shifted or AltGr press is pending is swallowed by that rollover.
 #[derive(Default)]
-pub(crate) struct WinKeys {
+struct WinKeys {
     down: Vec<Press>,
 }
 
 impl WinKeys {
-    /// Decode one event at `now`; `None` means the event was only a key-up.
-    pub(crate) fn decode(&mut self, event: Event, now: Instant) -> Option<Event> {
+    /// Decode one event at `now`.
+    fn decode(&mut self, event: Event, now: Instant) -> Decoded {
         self.down
             .retain(|press| now.saturating_duration_since(press.at) < STALE_KEY);
 
@@ -107,16 +119,16 @@ impl WinKeys {
             Event::Key(key) => key,
             event @ (Event::FocusLost | Event::FocusGained) => {
                 self.down.clear();
-                return Some(event);
+                return Decoded::Event(event);
             }
-            other => return Some(other),
+            other => return Decoded::Event(other),
         };
         let modifiers = key.modifiers;
         key = normalize(key);
 
         if key.kind != KeyEventKind::Release {
             self.record(key.code, now, modifiers);
-            return Some(Event::Key(key));
+            return Decoded::Event(Event::Key(key));
         }
 
         if let Some(index) = self
@@ -124,34 +136,30 @@ impl WinKeys {
             .iter()
             .rposition(|press| same_key(press.code, key.code))
         {
-            self.down.remove(index);
-            return None;
+            let press = self.down.remove(index);
+            return Decoded::Released(now.saturating_duration_since(press.at));
         }
 
-        if let Some(press) = self.down.last()
-            && (press.modifiers.contains(KeyModifiers::SHIFT)
-                || press
-                    .modifiers
-                    .contains(KeyModifiers::CONTROL | KeyModifiers::ALT))
+        if let Some(index) = self
+            .down
+            .iter()
+            .rposition(|press| has_rollover_modifier(press.modifiers))
         {
-            self.down.pop();
-            return None;
+            self.down.remove(index);
+            return Decoded::Ignored;
         }
 
         if !matches!(key.code, KeyCode::Char(character) if !character.is_ascii()) {
-            return None;
+            return Decoded::Ignored;
         }
 
         key.kind = KeyEventKind::Press;
         key.modifiers
             .remove(KeyModifiers::CONTROL | KeyModifiers::ALT);
-        Some(Event::Key(key))
+        Decoded::Event(Event::Key(key))
     }
 
     fn record(&mut self, code: KeyCode, now: Instant, modifiers: KeyModifiers) {
-        if matches!(code, KeyCode::Char(character) if character.len_utf16() == 2) {
-            return;
-        }
         if let Some(press) = self
             .down
             .iter_mut()
@@ -168,6 +176,11 @@ impl WinKeys {
             });
         }
     }
+}
+
+fn has_rollover_modifier(modifiers: KeyModifiers) -> bool {
+    modifiers.contains(KeyModifiers::SHIFT)
+        || modifiers.contains(KeyModifiers::CONTROL | KeyModifiers::ALT)
 }
 
 /// Characters that can be part of a Windows paste, in their pasted form.
@@ -187,61 +200,65 @@ fn burst_char(key: &KeyEvent) -> Option<char> {
     }
 }
 
-fn is_burst_key(key: &KeyEvent) -> bool {
-    burst_char(key).is_some()
-}
-
-/// Drain queued events after a burst key until a gap of `gap` appears.
-pub(crate) fn drain(
-    source: &mut impl EventSource,
-    gap: Duration,
-) -> io::Result<Vec<(Event, Instant)>> {
+/// Drain queued events until the gap since the last key event passes.
+fn drain(source: &mut impl EventSource, start: Instant) -> io::Result<Vec<(Event, Instant)>> {
     let mut drained = Vec::new();
-    while source.poll(gap)? {
+    let mut last_key_at = start;
+    let cap = start + DRAIN_CAP;
+    loop {
+        let now = source.now();
+        let deadline = (last_key_at + BURST_GAP).min(cap);
+        if now >= deadline {
+            break;
+        }
+        if !source.poll(deadline - now)? {
+            break;
+        }
         let event = source.read()?;
-        drained.push((event, source.now()));
+        let at = source.now();
+        if matches!(&event, Event::Key(_)) {
+            last_key_at = at;
+        }
+        drained.push((event, at));
     }
     Ok(drained)
 }
 
-/// Coalesce a burst of key presses into one paste event.
-///
-/// A run of at least [`BURST_PASTE_MIN`] presses with a second distinct
-/// [`KeyCode`] becomes `Event::Paste(text)` with `\n` for Enter and `\t` for
-/// Tab; shorter runs, auto-repeat of one key, and every other event pass
-/// through unchanged.
-#[cfg(test)]
-pub(crate) fn coalesce_burst(events: impl IntoIterator<Item = Event>) -> Vec<Event> {
-    coalesce_timed(events.into_iter().map(|event| (event, ())))
-        .into_iter()
-        .map(|(event, ())| event)
-        .collect()
-}
-
-fn coalesce_timed<T: Copy>(events: impl IntoIterator<Item = (Event, T)>) -> Vec<(Event, T)> {
+fn coalesce_timed(events: impl IntoIterator<Item = (Event, Instant)>) -> Vec<(Event, Instant)> {
     let mut coalesced = Vec::new();
-    let mut run: Vec<(KeyEvent, char, T)> = Vec::new();
+    let mut run: Vec<(KeyEvent, char, Instant)> = Vec::new();
+    let mut held: Vec<(Event, Instant)> = Vec::new();
     for (event, at) in events {
         match event {
-            Event::Key(key) => {
-                if let Some(character) = burst_char(&key) {
-                    run.push((key, character, at));
-                } else {
+            Event::Key(key) => match burst_char(&key) {
+                Some(character) => run.push((key, character, at)),
+                None => {
                     flush_burst(&mut run, &mut coalesced);
+                    coalesced.append(&mut held);
                     coalesced.push((Event::Key(key), at));
                 }
-            }
+            },
+            event if is_deferred(&event) => held.push((event, at)),
             other => {
                 flush_burst(&mut run, &mut coalesced);
+                coalesced.append(&mut held);
                 coalesced.push((other, at));
             }
         }
     }
     flush_burst(&mut run, &mut coalesced);
+    coalesced.append(&mut held);
     coalesced
 }
 
-fn flush_burst<T: Copy>(run: &mut Vec<(KeyEvent, char, T)>, coalesced: &mut Vec<(Event, T)>) {
+fn is_deferred(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Resize(..) | Event::FocusGained | Event::FocusLost
+    ) || matches!(event, Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved)
+}
+
+fn flush_burst(run: &mut Vec<(KeyEvent, char, Instant)>, coalesced: &mut Vec<(Event, Instant)>) {
     let coalesce = run.len() >= BURST_PASTE_MIN
         && run
             .iter()
@@ -249,63 +266,73 @@ fn flush_burst<T: Copy>(run: &mut Vec<(KeyEvent, char, T)>, coalesced: &mut Vec<
             .any(|(key, _, _)| key.code != run[0].0.code);
     if coalesce {
         let at = run[0].2;
-        let mut text = String::with_capacity(run.len());
-        for (_, character, _) in run.drain(..) {
-            text.push(character);
-        }
+        let text: String = run.drain(..).map(|(_, character, _)| character).collect();
         coalesced.push((Event::Paste(text), at));
     } else {
         coalesced.extend(run.drain(..).map(|(key, _, at)| (Event::Key(key), at)));
     }
 }
 
-/// Apply one Windows event at `now`, coalescing pasted key presses.
-///
-/// # Errors
-///
-/// Propagates event-read failures while draining the queue.
-pub(crate) fn handle_event(
-    source: &mut impl EventSource,
-    app: &mut App,
-    event: Event,
-    now: Instant,
-    last_click: &mut Option<LastClick>,
-    keys: &mut WinKeys,
-) -> io::Result<()> {
-    let Some(event) = keys.decode(event, now) else {
-        return Ok(());
-    };
+/// Windows input pipeline: decode keys and coalesce pasted bursts.
+pub(crate) struct WinInput<S> {
+    source: S,
+    keys: WinKeys,
+}
 
-    if let Event::Key(ref key) = event
-        && is_burst_key(key)
-    {
-        let mut queued = vec![(event, now)];
-        for (raw, at) in drain(source, BURST_GAP)? {
-            if let Some(decoded) = keys.decode(raw, at) {
-                queued.push((decoded, at));
-            }
+impl<S: EventSource> WinInput<S> {
+    /// Wrap an event source with a fresh key decoder.
+    pub(crate) fn new(source: S) -> Self {
+        Self {
+            source,
+            keys: WinKeys::default(),
         }
-        for (event, at) in coalesce_timed(queued) {
-            dispatch_event(app, event, at, last_click);
-        }
-        return Ok(());
     }
 
-    dispatch_event(app, event, now, last_click);
-    Ok(())
+    /// Decode one event and its burst, without dispatching anything.
+    ///
+    /// # Errors
+    ///
+    /// Propagates event-read failures while draining the queue.
+    pub(crate) fn events(
+        &mut self,
+        event: Event,
+        now: Instant,
+    ) -> io::Result<Vec<(Event, Instant)>> {
+        let first = match self.keys.decode(event, now) {
+            Decoded::Event(event) => event,
+            Decoded::Released(_) | Decoded::Ignored => return Ok(Vec::new()),
+        };
+        if !matches!(&first, Event::Key(key) if burst_char(key).is_some()) {
+            return Ok(vec![(first, now)]);
+        }
+
+        let mut events = vec![(first, now)];
+        let mut quick = true;
+        for (raw, at) in drain(&mut self.source, now)? {
+            match self.keys.decode(raw, at) {
+                Decoded::Event(event) => events.push((event, at)),
+                Decoded::Released(held) if held > PASTE_HOLD_MAX => quick = false,
+                Decoded::Released(_) | Decoded::Ignored => {}
+            }
+        }
+        if quick {
+            Ok(coalesce_timed(events))
+        } else {
+            Ok(events)
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        BURST_GAP, EventSource, WinKeys, burst_char, coalesce_burst, drain, handle_event, normalize,
-    };
+    use super::{DRAIN_CAP, EventSource, WinInput, WinKeys, burst_char, drain, normalize};
     use std::collections::VecDeque;
     use std::io;
     use std::time::{Duration, Instant};
 
-    use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-    use thar_tui::App;
+    use ratatui::crossterm::event::{
+        Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
+    };
 
     fn key_event(character: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE)
@@ -333,12 +360,24 @@ mod tests {
         ))
     }
 
+    fn moved() -> Event {
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        })
+    }
+
     fn decode_at(keys: &mut WinKeys, events: &[(u64, Event)]) -> Vec<Event> {
         let start = Instant::now();
         events
             .iter()
             .filter_map(|(ms, event)| {
-                keys.decode(event.clone(), start + Duration::from_millis(*ms))
+                match keys.decode(event.clone(), start + Duration::from_millis(*ms)) {
+                    super::Decoded::Event(event) => Some(event),
+                    super::Decoded::Released(_) | super::Decoded::Ignored => None,
+                }
             })
             .collect()
     }
@@ -351,8 +390,14 @@ mod tests {
             Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
             key('x'),
         ];
+        let at = Instant::now();
+        let coalesced: Vec<Event> =
+            super::coalesce_timed(events.into_iter().map(|event| (event, at)))
+                .into_iter()
+                .map(|(event, _)| event)
+                .collect();
         assert_eq!(
-            coalesce_burst(events),
+            coalesced,
             [Event::Paste("qu\nx".to_owned())],
             "a pasted 'qu\\nx' must not run 'q' or Enter as list commands"
         );
@@ -361,21 +406,25 @@ mod tests {
     #[test]
     fn a_lone_press_stays_a_key() {
         let events = vec![key('z')];
-        assert_eq!(
-            coalesce_burst(events.clone()),
-            events,
-            "one key is not a paste"
-        );
+        let at = Instant::now();
+        let coalesced: Vec<Event> =
+            super::coalesce_timed(events.clone().into_iter().map(|event| (event, at)))
+                .into_iter()
+                .map(|(event, _)| event)
+                .collect();
+        assert_eq!(coalesced, events, "one key is not a paste");
     }
 
     #[test]
     fn a_short_burst_stays_keys() {
         let events = vec![key('h'), key('i')];
-        assert_eq!(
-            coalesce_burst(events.clone()),
-            events,
-            "two keys are not a paste"
-        );
+        let at = Instant::now();
+        let coalesced: Vec<Event> =
+            super::coalesce_timed(events.clone().into_iter().map(|event| (event, at)))
+                .into_iter()
+                .map(|(event, _)| event)
+                .collect();
+        assert_eq!(coalesced, events, "two keys are not a paste");
     }
 
     #[test]
@@ -384,17 +433,50 @@ mod tests {
             key('a'),
             key('b'),
             key('c'),
-            Event::Resize(80, 24),
+            Event::Paste("paste".to_owned()),
             key('d'),
             key('e'),
             key('f'),
         ];
+        let at = Instant::now();
+        let coalesced: Vec<Event> =
+            super::coalesce_timed(events.into_iter().map(|event| (event, at)))
+                .into_iter()
+                .map(|(event, _)| event)
+                .collect();
         assert_eq!(
-            coalesce_burst(events),
+            coalesced,
             [
                 Event::Paste("abc".to_owned()),
-                Event::Resize(80, 24),
+                Event::Paste("paste".to_owned()),
                 Event::Paste("def".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn deferred_events_do_not_split_a_burst() {
+        let events = vec![
+            key('a'),
+            key('b'),
+            moved(),
+            Event::Resize(80, 24),
+            Event::FocusGained,
+            key('c'),
+        ];
+        let at = Instant::now();
+        let coalesced: Vec<Event> =
+            super::coalesce_timed(events.into_iter().map(|event| (event, at)))
+                .into_iter()
+                .map(|(event, _)| event)
+                .collect();
+        assert_eq!(
+            coalesced,
+            [
+                Event::Paste("abc".to_owned()),
+                moved(),
+                Event::Resize(80, 24),
+                Event::FocusGained,
             ]
         );
     }
@@ -407,13 +489,25 @@ mod tests {
             Event::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE)),
             Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::ALT)),
         ];
-        assert_eq!(coalesce_burst(events.clone()), events);
+        let at = Instant::now();
+        let coalesced: Vec<Event> =
+            super::coalesce_timed(events.clone().into_iter().map(|event| (event, at)))
+                .into_iter()
+                .map(|(event, _)| event)
+                .collect();
+        assert_eq!(coalesced, events);
     }
 
     #[test]
     fn auto_repeat_is_not_a_paste() {
         let events = vec![key('z'), key('z'), key('z')];
-        assert_eq!(coalesce_burst(events.clone()), events);
+        let at = Instant::now();
+        let coalesced: Vec<Event> =
+            super::coalesce_timed(events.clone().into_iter().map(|event| (event, at)))
+                .into_iter()
+                .map(|(event, _)| event)
+                .collect();
+        assert_eq!(coalesced, events);
     }
 
     #[test]
@@ -424,7 +518,13 @@ mod tests {
             Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)),
             key('c'),
         ];
-        assert_eq!(coalesce_burst(events), [Event::Paste("ab\tc".to_owned())]);
+        let at = Instant::now();
+        let coalesced: Vec<Event> =
+            super::coalesce_timed(events.into_iter().map(|event| (event, at)))
+                .into_iter()
+                .map(|(event, _)| event)
+                .collect();
+        assert_eq!(coalesced, [Event::Paste("ab\tc".to_owned())]);
         assert_eq!(
             burst_char(&KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT)),
             None
@@ -441,9 +541,18 @@ mod tests {
         ];
         let decoded: Vec<Event> = events
             .into_iter()
-            .filter_map(|event| keys.decode(event, Instant::now()))
+            .filter_map(|event| match keys.decode(event, Instant::now()) {
+                super::Decoded::Event(event) => Some(event),
+                super::Decoded::Released(_) | super::Decoded::Ignored => None,
+            })
             .collect();
-        assert_eq!(coalesce_burst(decoded), [Event::Paste("a@b".to_owned())]);
+        let at = Instant::now();
+        let coalesced: Vec<Event> =
+            super::coalesce_timed(decoded.into_iter().map(|event| (event, at)))
+                .into_iter()
+                .map(|(event, _)| event)
+                .collect();
+        assert_eq!(coalesced, [Event::Paste("a@b".to_owned())]);
     }
 
     #[test]
@@ -532,6 +641,35 @@ mod tests {
     }
 
     #[test]
+    fn rolled_over_modifier_releases_do_not_type_extra_characters() {
+        let mut keys = WinKeys::default();
+        let shifted_two = Event::Key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::SHIFT));
+        assert_eq!(
+            decode_at(
+                &mut keys,
+                &[
+                    (0, shifted_two.clone()),
+                    (40, key(' ')),
+                    (60, r('é')),
+                    (90, r(' ')),
+                ]
+            ),
+            [shifted_two, key(' ')],
+            "Shift released first must not promote the next release"
+        );
+
+        let mut keys = WinKeys::default();
+        assert_eq!(
+            decode_at(
+                &mut keys,
+                &[(0, altgr('@')), (40, key('a')), (60, r('à')), (90, r('a'))]
+            ),
+            [key('@'), key('a')],
+            "AltGr released first must not promote the next release"
+        );
+    }
+
+    #[test]
     fn rollover_and_alt_numpad_cases_still_produce_their_character() {
         for (press, release) in [('@', 'à'), ('~', 'é'), ('`', 'è'), ('^', 'ç')] {
             let mut keys = WinKeys::default();
@@ -595,13 +733,18 @@ mod tests {
         for focus in [Event::FocusLost, Event::FocusGained] {
             let mut keys = WinKeys::default();
             let start = Instant::now();
-            assert_eq!(keys.decode(key('é'), start), Some(key('é')));
-            assert_eq!(keys.decode(focus.clone(), start), Some(focus));
-            assert_eq!(
+            assert!(matches!(
+                keys.decode(key('é'), start),
+                super::Decoded::Event(event) if event == key('é')
+            ));
+            assert!(matches!(
+                keys.decode(focus.clone(), start),
+                super::Decoded::Event(event) if event == focus
+            ));
+            assert!(matches!(
                 keys.decode(r('é'), start),
-                Some(key('é')),
-                "focus clears the pending press so a lone release is promoted"
-            );
+                super::Decoded::Event(event) if event == key('é')
+            ));
         }
     }
 
@@ -627,11 +770,61 @@ mod tests {
             Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
             key('c'),
         ];
+        let at = Instant::now();
+        let coalesced: Vec<Event> =
+            super::coalesce_timed(events.into_iter().map(|event| (event, at)))
+                .into_iter()
+                .map(|(event, _)| event)
+                .collect();
         assert_eq!(
-            coalesce_burst(events),
+            coalesced,
             [Event::Paste("ab\nc".to_owned())],
             "a pasted LF arrives as Ctrl+Enter on Windows"
         );
+    }
+
+    #[test]
+    fn matched_release_reports_the_hold_time() {
+        let mut keys = WinKeys::default();
+        let start = Instant::now();
+        assert!(matches!(
+            keys.decode(key('a'), start),
+            super::Decoded::Event(_)
+        ));
+        match keys.decode(r('a'), start + Duration::from_millis(40)) {
+            super::Decoded::Released(held) => {
+                assert_eq!(held, Duration::from_millis(40));
+            }
+            _ => panic!("expected a matched release"),
+        }
+    }
+
+    #[test]
+    fn held_typing_is_not_coalesced_into_a_paste() {
+        let start = Instant::now();
+        let source = FakeSource::with_gaps(
+            start,
+            &[
+                (Duration::from_millis(20), key('z')),
+                (Duration::from_millis(20), r('h')),
+                (Duration::ZERO, key('h')),
+                (Duration::from_millis(20), r('z')),
+                (Duration::from_millis(20), r('h')),
+            ],
+        );
+        let mut input = WinInput::new(source);
+        let events = input.events(key('h'), start).expect("events");
+        let chars: Vec<char> = events
+            .into_iter()
+            .filter_map(|(event, _)| match event {
+                Event::Key(key) => match key.code {
+                    KeyCode::Char(character) => Some(character),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(chars, ['h', 'z', 'h']);
     }
 
     struct FakeSource {
@@ -681,25 +874,39 @@ mod tests {
     }
 
     #[test]
-    fn a_paste_split_by_short_gaps_is_drained_as_one_burst() {
+    fn mouse_moves_do_not_extend_the_drain_deadline() {
         let start = Instant::now();
-        let events = [
-            (Duration::from_millis(1), key('h')),
-            (Duration::from_millis(5), key('e')),
-            (Duration::from_millis(12), key('l')),
-            (Duration::from_millis(15), key('l')),
-            (Duration::from_millis(8), key('o')),
-            (Duration::from_millis(2), key(' ')),
-            (Duration::from_millis(10), key('w')),
-        ];
-        let mut source = FakeSource::with_gaps(start, &events);
-        let drained: Vec<Event> = drain(&mut source, BURST_GAP)
-            .expect("drain fake source")
-            .into_iter()
-            .map(|(event, _)| event)
+        let moves: Vec<_> = (0..500)
+            .map(|_| (Duration::from_millis(10), moved()))
             .collect();
-        let expected: Vec<_> = events.iter().map(|(_, event)| event.clone()).collect();
-        assert_eq!(drained, expected);
+        let mut source = FakeSource::with_gaps(start, &moves);
+        let drained = drain(&mut source, start).expect("drain fake source");
+        assert_eq!(source.now, start + Duration::from_millis(30));
+        assert!(!drained.is_empty());
+    }
+
+    #[test]
+    fn moves_and_resizes_inside_a_key_run_keep_one_paste() {
+        let start = Instant::now();
+        let source = FakeSource::with_gaps(
+            start,
+            &[
+                (Duration::from_millis(5), moved()),
+                (Duration::from_millis(5), key('b')),
+                (Duration::from_millis(5), Event::Resize(80, 24)),
+                (Duration::from_millis(5), key('c')),
+            ],
+        );
+        let mut input = WinInput::new(source);
+        let events = input.events(key('a'), start).expect("events");
+        assert_eq!(events[0].0, Event::Paste("abc".to_owned()));
+        assert_eq!(
+            events[1..]
+                .iter()
+                .map(|(event, _)| event.clone())
+                .collect::<Vec<_>>(),
+            [moved(), Event::Resize(80, 24)]
+        );
     }
 
     #[test]
@@ -707,11 +914,11 @@ mod tests {
         let start = Instant::now();
         let mut source = FakeSource::with_gaps(start, &[(Duration::from_millis(60), key('x'))]);
         assert!(
-            drain(&mut source, BURST_GAP)
+            drain(&mut source, start)
                 .expect("drain fake source")
                 .is_empty()
         );
-        assert_eq!(source.now, start + BURST_GAP);
+        assert_eq!(source.now, start + Duration::from_millis(30));
         assert_eq!(source.queued.len(), 1);
     }
 
@@ -719,59 +926,23 @@ mod tests {
     fn a_long_paste_with_short_gaps_is_one_burst() {
         let start = Instant::now();
         let events: Vec<_> = (0..1200)
-            .map(|_| (Duration::from_millis(10), key('a')))
+            .map(|_| (Duration::from_millis(2), key('a')))
             .collect();
         let mut source = FakeSource::with_gaps(start, &events);
-        let drained = drain(&mut source, BURST_GAP).expect("drain fake source");
+        let drained = drain(&mut source, start).expect("drain fake source");
         assert_eq!(drained.len(), 1200);
         assert!(source.queued.is_empty());
     }
 
     #[test]
-    fn the_windows_pipeline_pastes_and_types_rollover_text() {
+    fn a_continuous_key_stream_stops_at_the_total_cap() {
         let start = Instant::now();
-        let mut app = App::fixture(&["one"], 40, 10);
-        app.set_search_focused(true);
-        let mut keys = WinKeys::default();
-        let mut last_click = None;
-
-        let mut at = start;
-        for (gap, event) in [
-            (Duration::ZERO, key('c')),
-            (Duration::from_millis(20), key('a')),
-            (Duration::from_millis(20), key('f')),
-            (Duration::from_millis(20), key('é')),
-            (Duration::from_millis(5), r('f')),
-            (Duration::from_millis(5), r('é')),
-            (Duration::from_millis(5), r('a')),
-            (Duration::from_millis(5), r('c')),
-        ] {
-            at += gap;
-            let mut source = FakeSource::with_gaps(at, &[]);
-            handle_event(&mut source, &mut app, event, at, &mut last_click, &mut keys)
-                .expect("handle key");
-        }
-        assert_eq!(app.search().query(), "café");
-
-        // A burst from the fake source becomes one paste in the editor/search.
-        let mut source = FakeSource::with_gaps(
-            start,
-            &[
-                (Duration::from_millis(5), key('l')),
-                (Duration::from_millis(5), key('o')),
-                (Duration::from_millis(5), key(' ')),
-                (Duration::from_millis(5), key('😀')),
-            ],
-        );
-        handle_event(
-            &mut source,
-            &mut app,
-            key('h'),
-            start,
-            &mut last_click,
-            &mut keys,
-        )
-        .expect("handle paste");
-        assert_eq!(app.search().query(), "caféhlo 😀");
+        let events: Vec<_> = (0..600)
+            .map(|_| (Duration::from_millis(10), key('a')))
+            .collect();
+        let mut source = FakeSource::with_gaps(start, &events);
+        let _ = drain(&mut source, start).expect("drain fake source");
+        assert_eq!(source.now, start + DRAIN_CAP);
+        assert!(!source.queued.is_empty());
     }
 }

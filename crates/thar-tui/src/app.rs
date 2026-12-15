@@ -47,7 +47,7 @@ use thar_core::{
 
 use crate::display::{bounded_message, sanitize_for_display};
 use crate::entry::TodoEntry;
-use crate::event::MouseInput;
+use crate::event::{LastClick, MouseInput};
 use crate::history::History;
 use crate::layout::Layout;
 use crate::list::{ListModel, ListRow};
@@ -72,7 +72,7 @@ pub const SAVE_RETRY: Duration = Duration::from_secs(1);
 pub const NOT_SAVED_MESSAGE: &str = "Not saved: read-only";
 
 /// Toast shown after a successful file reload.
-pub const RELOADED_MESSAGE: &str = "File reloaded";
+const RELOADED_MESSAGE: &str = "File reloaded";
 
 /// How long a toast stays visible, matching `ToasterProvider`.
 pub const TOAST_DURATION: Duration = Duration::from_millis(2_000);
@@ -256,6 +256,8 @@ pub struct App {
     /// click. Hover is derived from this and the action-bar geometry, so the
     /// pointer has one source of truth.
     pointer: Option<Pointer>,
+    /// Last left click recorded for double-click detection.
+    last_click: Option<LastClick>,
     toast: Option<Toast>,
     load_error: Option<String>,
     should_quit: bool,
@@ -319,6 +321,7 @@ impl App {
             width: 80,
             height: 24,
             pointer: None,
+            last_click: None,
             toast: None,
             load_error: None,
             should_quit: false,
@@ -406,6 +409,17 @@ impl App {
     /// alone because scrolling does not move the mouse.
     pub(crate) fn set_pointer(&mut self, x: u16, y: u16) {
         self.pointer = Some(Pointer { x, y });
+    }
+
+    /// The last left click recorded for double-click detection.
+    #[must_use]
+    pub fn last_click(&self) -> Option<LastClick> {
+        self.last_click
+    }
+
+    /// Record the last left click for double-click detection.
+    pub(crate) fn set_last_click(&mut self, click: LastClick) {
+        self.last_click = Some(click);
     }
 
     /// Index of the action-bar item under the pointer, if any.
@@ -555,14 +569,25 @@ impl App {
         crate::nav::reflow(self);
     }
 
-    /// Build a fixture app for tests.
+    /// Build a fixture app for tests at the default 80x24 size.
     #[doc(hidden)]
     #[must_use]
-    pub fn fixture(lines: &[&str], width: u16, height: u16) -> Self {
+    pub fn fixture(lines: impl IntoIterator<Item: AsRef<str>>) -> Self {
+        Self::fixture_with_size(lines, 80, 24)
+    }
+
+    /// Build a fixture app for tests at a custom size.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn fixture_with_size(
+        lines: impl IntoIterator<Item: AsRef<str>>,
+        width: u16,
+        height: u16,
+    ) -> Self {
         let mut app = Self::new(
             "todo.txt",
             thar_core::todos_from_lines(lines),
-            "2026-11-15".parse::<TodoDate>().expect("valid date"),
+            TodoDate::new(2026, 11, 15).expect("valid date"),
         );
         app.resize(width, height);
         app
@@ -590,7 +615,7 @@ impl App {
         let message = bounded_message(&message.into());
         self.load_error = Some(message.clone());
         self.save = SaveState::Clean;
-        self.push_toast_at(message, now);
+        self.push_error_toast("", &message, now);
     }
 
     /// Current terminal size and rows.
@@ -700,15 +725,18 @@ impl App {
     ///
     /// The message describes the state the user is leaving, matching the Ink
     /// app's `showHidden ? "Hidden todos hidden" : "Hidden todos shown"`.
-    pub fn toggle_hidden_view(&mut self) {
+    pub fn toggle_hidden_view(&mut self, now: Instant) {
         let was_showing = self.show_hidden;
         self.show_hidden = !self.show_hidden;
         crate::nav::rebuild(self);
-        self.push_toast(if was_showing {
-            "Hidden todos hidden"
-        } else {
-            "Hidden todos shown"
-        });
+        self.push_toast_at(
+            if was_showing {
+                "Hidden todos hidden"
+            } else {
+                "Hidden todos shown"
+            },
+            now,
+        );
     }
 
     /// Rows currently in the row model.
@@ -854,9 +882,15 @@ impl App {
         crate::nav::rebuild(self);
     }
 
-    /// Show a bounded toast now.
+    /// Show a bounded toast now, for tests.
+    #[cfg(test)]
     pub fn push_toast(&mut self, message: impl Into<String>) {
         self.push_toast_at(message, Instant::now());
+    }
+
+    /// Show a bounded error toast with a prefix at an explicit clock.
+    fn push_error_toast(&mut self, prefix: &str, error: impl std::fmt::Display, now: Instant) {
+        self.push_toast_at(bounded_message(&format!("{prefix}{error}")), now);
     }
 
     /// Show a toast with an explicit clock, for deterministic tests.
@@ -1109,7 +1143,7 @@ impl App {
 
         self.finish_mutation(now);
         if let Some(error) = first_error {
-            self.push_toast_at(error.to_string(), now);
+            self.push_error_toast("", error, now);
         }
     }
 
@@ -1249,7 +1283,7 @@ impl App {
             return;
         }
         if let Err(error) = validate_default_batch(&lines, self.entries.len()) {
-            self.push_toast_at(format!("Paste failed: {error}"), now);
+            self.push_error_toast("Paste failed: ", error, now);
             return;
         }
         if lines.len() > PASTE_CONFIRM_THRESHOLD {
@@ -1271,15 +1305,17 @@ impl App {
     ///
     /// The host only performs the clipboard write; this method owns the toast
     /// text for a single todo, a batch, and a failure.
-    pub fn copy_finished(&mut self, count: usize, result: Result<(), String>) {
-        let message = match result {
-            Ok(()) => match count {
-                1 => "Todo copied".to_owned(),
-                count => format!("{count} todos copied"),
-            },
-            Err(error) => format!("Copy failed: {error}"),
-        };
-        self.push_toast(bounded_message(&message));
+    pub fn copy_finished(&mut self, count: usize, result: Result<(), String>, now: Instant) {
+        match result {
+            Ok(()) => {
+                let message = match count {
+                    1 => "Todo copied".to_owned(),
+                    count => format!("{count} todos copied"),
+                };
+                self.push_toast_at(bounded_message(&message), now);
+            }
+            Err(error) => self.push_error_toast("Copy failed: ", error, now),
+        }
     }
 
     /// Record the outcome of a clipboard read.
@@ -1290,9 +1326,7 @@ impl App {
     pub fn paste_finished(&mut self, result: Result<String, String>, now: Instant) {
         match result {
             Ok(text) => self.receive_clipboard(&text, now),
-            Err(error) => {
-                self.push_toast_at(bounded_message(&format!("Paste failed: {error}")), now)
-            }
+            Err(error) => self.push_error_toast("Paste failed: ", error, now),
         }
     }
 
@@ -1304,9 +1338,7 @@ impl App {
     pub fn archive_finished(&mut self, ids: &[TodoId], result: Result<(), String>, now: Instant) {
         match result {
             Ok(()) => self.remove_ids(ids, now),
-            Err(error) => {
-                self.push_toast_at(bounded_message(&format!("Archive failed: {error}")), now);
-            }
+            Err(error) => self.push_error_toast("Archive failed: ", error, now),
         }
     }
 
@@ -1351,11 +1383,10 @@ impl App {
         let changed = self.save_error() != Some(message.as_str());
         self.save = SaveState::Retrying {
             at: now + SAVE_RETRY,
-            error: message,
+            error: message.clone(),
         };
         if changed {
-            let error = self.save_error().unwrap_or_default().to_owned();
-            self.push_toast_at(format!("Save failed: {error}"), now);
+            self.push_error_toast("Save failed: ", message, now);
         }
     }
 
@@ -1410,12 +1441,12 @@ impl App {
     /// A screen that this build cannot build shows the one bounded
     /// "not available" toast. `Confirm` needs a request, so requesting it by id
     /// does nothing instead of pretending it is unavailable.
-    pub fn open_modal(&mut self, id: ModalId) {
+    pub fn open_modal(&mut self, id: ModalId, now: Instant) {
         self.clear_search_suggestions();
         match modal::registry::open(self, id) {
             Ok(modal) => self.modals.open(modal),
             Err(OpenError::Unavailable) => {
-                self.push_toast("That screen is not available in this build yet");
+                self.push_toast_at("That screen is not available in this build yet", now);
             }
             Err(OpenError::NeedsRequest) => {}
         }
@@ -1425,11 +1456,11 @@ impl App {
     pub fn apply_action(&mut self, action: Action, now: Instant) {
         match action {
             Action::Close => self.modals.close(),
-            Action::Toast(message) => self.push_toast_at(message, now),
-            Action::Open(id) => self.open_modal(id),
+            Action::Toast(message) => self.push_toast_at(bounded_message(&message), now),
+            Action::Open(id) => self.open_modal(id, now),
             Action::AddTodos(texts) => {
                 if let Err(error) = self.add_todos(&texts, now) {
-                    self.push_toast_at(error.to_string(), now);
+                    self.push_error_toast("", error, now);
                 }
                 self.modals.close();
             }
@@ -1482,7 +1513,7 @@ impl App {
                 self.modals.close();
             }
             Action::ToggleHiddenView => {
-                self.toggle_hidden_view();
+                self.toggle_hidden_view(now);
                 self.modals.close();
             }
             Action::Copy { ids } => {
@@ -1506,7 +1537,7 @@ impl App {
                             self.push_toast_at(format!("Pasted {} todo(s)", added.len()), now);
                         }
                     }
-                    Err(error) => self.push_toast_at(format!("Paste failed: {error}"), now),
+                    Err(error) => self.push_error_toast("Paste failed: ", error, now),
                 }
                 self.modals.close();
             }
@@ -1546,17 +1577,13 @@ mod tests {
         Instant::now()
     }
 
-    fn app(lines: &[&str]) -> App {
-        App::fixture(lines, 80, 24)
-    }
-
     fn enter() -> KeyEvent {
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
     }
 
     #[test]
     fn a_large_paste_opens_the_confirmation_without_adding_or_saving() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         let at = now();
         let text = (1..=11)
             .map(|index| format!("pasted {index}"))
@@ -1572,7 +1599,7 @@ mod tests {
 
     #[test]
     fn toggle_records_one_undo_step_and_marks_dirty() {
-        let mut app = app(&["one", "two"]);
+        let mut app = App::fixture(&["one", "two"]);
         let ids = vec![app.todos()[0].id, app.todos()[1].id];
         app.toggle_ids(&ids, now());
         assert!(app.todos().iter().all(|todo| todo.is_done()));
@@ -1589,7 +1616,7 @@ mod tests {
 
     #[test]
     fn create_assigns_stable_ids_and_delete_keeps_the_rest() {
-        let mut app = app(&["one", "two"]);
+        let mut app = App::fixture(&["one", "two"]);
         let added = app
             .add_todos(&["three".to_owned(), "four".to_owned()], now())
             .expect("added");
@@ -1612,7 +1639,7 @@ mod tests {
 
     #[test]
     fn priority_due_and_tags_go_through_one_history_step() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         let ids = vec![app.todos()[0].id];
         app.set_priority_ids(
             &ids,
@@ -1635,7 +1662,7 @@ mod tests {
 
     #[test]
     fn recurrence_toggle_appends_the_next_instance() {
-        let mut app = app(&["water plants rec:1w due:2026-11-10"]);
+        let mut app = App::fixture(&["water plants rec:1w due:2026-11-10"]);
         let id = app.todos()[0].id;
         app.toggle_ids(&[id], now());
         assert!(app.todos()[0].is_done());
@@ -1647,7 +1674,7 @@ mod tests {
 
     #[test]
     fn a_bad_recurrence_still_completes_the_todo_and_toasts() {
-        let mut app = app(&["task rec:1D"]);
+        let mut app = App::fixture(&["task rec:1D"]);
         let id = app.todos()[0].id;
         app.toggle_ids(&[id], now());
         assert!(app.todos()[0].is_done(), "the completion is stored");
@@ -1660,7 +1687,7 @@ mod tests {
 
     #[test]
     fn the_save_deadline_is_the_trailing_debounce_from_the_latest_mutation() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         assert_eq!(app.save_deadline(), None);
         let at = now();
         app.toggle_ids(&[app.todos()[0].id], at);
@@ -1675,7 +1702,7 @@ mod tests {
 
     #[test]
     fn a_large_paste_confirms_before_adding_anything() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         let text = (1..=11)
             .map(|index| format!("pasted {index}"))
             .collect::<Vec<_>>()
@@ -1699,7 +1726,7 @@ mod tests {
 
     #[test]
     fn a_ten_line_paste_adds_without_a_confirmation() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         let text = (1..=10)
             .map(|index| format!("pasted {index}"))
             .collect::<Vec<_>>()
@@ -1711,7 +1738,7 @@ mod tests {
 
     #[test]
     fn a_paste_at_the_core_limit_still_confirms() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         let text = (1..=100)
             .map(|index| format!("pasted {index}"))
             .collect::<Vec<_>>()
@@ -1723,7 +1750,7 @@ mod tests {
 
     #[test]
     fn a_paste_over_the_hard_limit_is_rejected_with_one_message() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         let text = (1..=101)
             .map(|index| format!("pasted {index}"))
             .collect::<Vec<_>>()
@@ -1737,7 +1764,7 @@ mod tests {
 
     #[test]
     fn a_pasted_leading_date_is_rejected_with_the_core_message() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         app.receive_clipboard("buy milk\n2026-11-15 buy milk", now());
         assert_eq!(app.todos().len(), 1, "nothing may be added");
         assert_eq!(
@@ -1748,7 +1775,7 @@ mod tests {
 
     #[test]
     fn a_pasted_line_over_the_todo_cap_is_rejected() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         let line = "a".repeat(2_001);
         app.receive_clipboard(&line, now());
         assert_eq!(app.todos().len(), 1);
@@ -1760,7 +1787,7 @@ mod tests {
 
     #[test]
     fn a_pasted_line_over_the_read_cap_never_enters_the_list() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         let line = "a".repeat(8_193);
         app.receive_clipboard(&line, now());
         assert_eq!(app.todos().len(), 1);
@@ -1770,7 +1797,7 @@ mod tests {
 
     #[test]
     fn a_bom_only_paste_adds_no_empty_todo() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         app.receive_clipboard("\u{FEFF}\n\u{00A0}\n\t\n\u{3000}", now());
         assert_eq!(app.todos().len(), 1);
         assert_eq!(app.toast_message(now()), None);
@@ -1779,7 +1806,7 @@ mod tests {
 
     #[test]
     fn a_pasted_control_character_is_rejected() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         app.receive_clipboard("safe\na\u{001B}b", now());
         assert_eq!(app.todos().len(), 1);
         assert_eq!(
@@ -1790,7 +1817,7 @@ mod tests {
 
     #[test]
     fn a_confirmed_paste_that_fails_validation_uses_the_paste_prefix() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         app.apply_action(
             Action::PasteLines {
                 lines: vec!["2026-11-15 buy milk".to_owned()],
@@ -1807,24 +1834,25 @@ mod tests {
 
     #[test]
     fn copy_finished_reports_single_batches_and_failures() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
 
-        app.copy_finished(1, Ok(()));
-        assert_eq!(app.toast_message(now()), Some("Todo copied"));
+        let at = now();
+        app.copy_finished(1, Ok(()), at);
+        assert_eq!(app.toast_message(at), Some("Todo copied"));
 
-        app.copy_finished(3, Ok(()));
-        assert_eq!(app.toast_message(now()), Some("3 todos copied"));
+        app.copy_finished(3, Ok(()), at);
+        assert_eq!(app.toast_message(at), Some("3 todos copied"));
 
-        app.copy_finished(2, Err("xclip exited with 1".to_owned()));
+        app.copy_finished(2, Err("xclip exited with 1".to_owned()), at);
         assert_eq!(
-            app.toast_message(now()),
+            app.toast_message(at),
             Some("Copy failed: xclip exited with 1")
         );
     }
 
     #[test]
     fn paste_finished_routes_text_through_the_paste_path() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         app.paste_finished(Ok("two\nthree".to_owned()), now());
         assert_eq!(app.todos().len(), 3);
         assert!(app.is_dirty());
@@ -1832,7 +1860,7 @@ mod tests {
 
     #[test]
     fn paste_finished_reports_a_host_failure() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         app.paste_finished(Err("no clipboard command found".to_owned()), now());
         assert_eq!(app.todos().len(), 1, "nothing may be added");
         assert_eq!(
@@ -1843,7 +1871,7 @@ mod tests {
 
     #[test]
     fn archive_finished_removes_the_archived_ids() {
-        let mut app = app(&["one", "two"]);
+        let mut app = App::fixture(&["one", "two"]);
         let ids = vec![app.todos()[0].id];
         app.archive_finished(&ids, Ok(()), now());
         assert_eq!(
@@ -1858,7 +1886,7 @@ mod tests {
 
     #[test]
     fn archive_finished_reports_a_failure_and_keeps_the_list() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         let ids = vec![app.todos()[0].id];
         app.archive_finished(&ids, Err("done.txt: permission denied".to_owned()), now());
         assert_eq!(app.todos().len(), 1, "a failed archive removes nothing");
@@ -1870,7 +1898,7 @@ mod tests {
 
     #[test]
     fn the_create_action_keeps_the_bare_validation_message() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         app.apply_action(
             Action::AddTodos(vec!["2026-11-15 buy milk".to_owned()]),
             now(),
@@ -1885,7 +1913,7 @@ mod tests {
 
     #[test]
     fn a_new_todo_excluded_by_the_search_keeps_the_cursor_visible() {
-        let mut app = app(&["alpha", "beta"]);
+        let mut app = App::fixture(&["alpha", "beta"]);
         app.set_query("alpha");
         let added = app.add_todos(&["gamma".to_owned()], now()).expect("added");
         assert_eq!(added.len(), 1);
@@ -1898,7 +1926,7 @@ mod tests {
 
     #[test]
     fn a_new_hidden_todo_keeps_the_cursor_visible() {
-        let mut app = app(&["visible"]);
+        let mut app = App::fixture(&["visible"]);
         let added = app
             .add_todos(&["secret h:1".to_owned()], now())
             .expect("added");
@@ -1911,7 +1939,7 @@ mod tests {
 
     #[test]
     fn the_delete_confirmation_carries_the_delete_action() {
-        let mut app = app(&["one", "two"]);
+        let mut app = App::fixture(&["one", "two"]);
         let ids = vec![app.todos()[1].id];
         app.apply_action(
             Action::Confirm(crate::modal::ConfirmRequest::delete(ids.clone())),
@@ -1930,7 +1958,7 @@ mod tests {
 
     #[test]
     fn the_archive_confirmation_queues_the_completed_todos() {
-        let mut app = app(&["x 2026-11-01 done", "open"]);
+        let mut app = App::fixture(&["x 2026-11-01 done", "open"]);
         app.apply_action(
             Action::Confirm(crate::modal::ConfirmRequest::archive()),
             now(),
@@ -1948,13 +1976,13 @@ mod tests {
 
     #[test]
     fn the_update_model_is_absent_by_default() {
-        let app = app(&["one"]);
+        let app = App::fixture(&["one"]);
         assert!(app.update_model().is_none());
     }
 
     #[test]
     fn a_failed_save_stays_dirty_and_retries_after_the_backoff() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         app.toggle_ids(&[app.todos()[0].id], now());
         let failed_at = now();
         app.mark_save_failed(failed_at, "disk full");
@@ -1970,7 +1998,7 @@ mod tests {
 
     #[test]
     fn a_repeated_save_failure_toasts_once_per_distinct_message() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         app.toggle_ids(&[app.todos()[0].id], now());
         let failed_at = now();
         app.mark_save_failed(failed_at, "disk full");
@@ -1991,7 +2019,7 @@ mod tests {
 
     #[test]
     fn a_new_mutation_keeps_the_last_save_error() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         let id = app.todos()[0].id;
         let failed_at = now();
         app.toggle_ids(&[id], failed_at);
@@ -2022,7 +2050,7 @@ mod tests {
 
     #[test]
     fn save_state_transitions_are_driven_by_the_app() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         let at = now();
         assert!(!app.is_dirty());
         assert_eq!(app.save_deadline(), None);
@@ -2054,7 +2082,7 @@ mod tests {
 
     #[test]
     fn recovery_does_not_hide_unsaved_edits() {
-        let mut app = app(&["a"]);
+        let mut app = App::fixture(&["a"]);
         app.reload_failed("gone", now());
         app.add_todos(&["b".to_owned()], now()).expect("added");
         assert_eq!(app.todos().len(), 2, "the edit is still in memory");
@@ -2086,7 +2114,7 @@ mod tests {
 
     #[test]
     fn set_todos_resets_the_save_state() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         app.toggle_ids(&[app.todos()[0].id], now());
         assert!(app.is_dirty());
 
@@ -2100,7 +2128,7 @@ mod tests {
 
     #[test]
     fn a_plain_toggle_does_not_allocate_an_id() {
-        let mut app = app(&["one"]);
+        let mut app = App::fixture(&["one"]);
         app.toggle_ids(&[app.todos()[0].id], now());
         assert!(app.todos()[0].is_done());
 

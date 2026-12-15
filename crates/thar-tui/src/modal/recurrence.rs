@@ -340,10 +340,6 @@ mod tests {
         value.parse::<Recurrence>().expect("valid test recurrence")
     }
 
-    fn app(lines: &[&str]) -> App {
-        App::fixture(lines, 80, 24)
-    }
-
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
@@ -365,12 +361,12 @@ mod tests {
 
     #[test]
     fn the_base_step_offers_four_units_and_reset_only_with_a_tag() {
-        let plain = app(&["task"]);
+        let plain = App::fixture(&["task"]);
         let modal = SetRecurrenceModal::new(&plain);
         assert_eq!(modal.body_rows(), 4);
         assert_eq!(modal.title(), "Set Recurrence Base");
 
-        let recurring = app(&["task rec:2w"]);
+        let recurring = App::fixture(&["task rec:2w"]);
         let modal = SetRecurrenceModal::new(&recurring);
         assert_eq!(modal.body_rows(), 5);
         assert_eq!(modal.options[4], super::Base::Reset);
@@ -378,7 +374,7 @@ mod tests {
 
     #[test]
     fn daily_with_the_default_amount_is_one_day() {
-        let app = app(&["task"]);
+        let app = App::fixture(&["task"]);
         let ids = vec![app.todos()[0].id];
         let mut modal = SetRecurrenceModal::new(&app);
         assert!(matches!(
@@ -398,7 +394,7 @@ mod tests {
 
     #[test]
     fn the_first_digit_replaces_the_default_and_non_digits_are_ignored() {
-        let app = app(&["task"]);
+        let app = App::fixture(&["task"]);
         let ids = vec![app.todos()[0].id];
         let mut modal = SetRecurrenceModal::new(&app);
         modal.handle_key(key(KeyCode::Enter));
@@ -417,7 +413,7 @@ mod tests {
 
     #[test]
     fn a_typed_amount_keeps_its_leading_zeros_when_serialized() {
-        let mut app = app(&["task"]);
+        let mut app = App::fixture(&["task"]);
         let mut modal = SetRecurrenceModal::new(&app);
         modal.handle_key(key(KeyCode::Down)); // Weekly
         modal.handle_key(key(KeyCode::Enter));
@@ -430,7 +426,7 @@ mod tests {
 
     #[test]
     fn selecting_a_base_resets_the_amount() {
-        let app = app(&["task"]);
+        let app = App::fixture(&["task"]);
         let mut modal = SetRecurrenceModal::new(&app);
         modal.handle_key(key(KeyCode::Enter));
         type_digits(&mut modal, "23");
@@ -453,7 +449,7 @@ mod tests {
 
     #[test]
     fn enter_validates_the_amount_and_toasts_without_closing() {
-        let app = app(&["task"]);
+        let app = App::fixture(&["task"]);
         let mut modal = SetRecurrenceModal::new(&app);
         modal.handle_key(key(KeyCode::Enter));
         type_digits(&mut modal, "0");
@@ -476,7 +472,7 @@ mod tests {
 
     #[test]
     fn amounts_above_the_limit_are_rejected() {
-        let app = app(&["task"]);
+        let app = App::fixture(&["task"]);
         let mut modal = SetRecurrenceModal::new(&app);
         modal.handle_key(key(KeyCode::Enter));
         type_digits(&mut modal, "10000");
@@ -488,7 +484,7 @@ mod tests {
 
     #[test]
     fn an_empty_amount_does_nothing() {
-        let app = app(&["task"]);
+        let app = App::fixture(&["task"]);
         let mut modal = SetRecurrenceModal::new(&app);
         modal.handle_key(key(KeyCode::Enter));
         modal.handle_key(key(KeyCode::Backspace));
@@ -501,7 +497,7 @@ mod tests {
 
     #[test]
     fn reset_removes_the_value() {
-        let app = app(&["task rec:1w"]);
+        let app = App::fixture(&["task rec:1w"]);
         let ids = vec![app.todos()[0].id];
         let mut modal = SetRecurrenceModal::new(&app);
         modal.handle_key(key(KeyCode::Up));
@@ -513,7 +509,7 @@ mod tests {
 
     #[test]
     fn escape_returns_to_the_base_step_and_then_closes() {
-        let app = app(&["task"]);
+        let app = App::fixture(&["task"]);
         let mut modal = SetRecurrenceModal::new(&app);
         modal.handle_key(key(KeyCode::Enter));
         assert!(matches!(
@@ -529,7 +525,7 @@ mod tests {
 
     #[test]
     fn base_rows_hover_and_click_but_the_amount_step_is_keyboard_only() {
-        let app = app(&["task"]);
+        let app = App::fixture(&["task"]);
         let mut modal = SetRecurrenceModal::new(&app);
         let rect =
             crate::modal::geometry::for_modal(ratatui::layout::Rect::new(0, 0, 80, 24), &modal);
@@ -556,7 +552,7 @@ mod tests {
 
     #[test]
     fn the_amount_title_names_the_base() {
-        let app = app(&["task"]);
+        let app = App::fixture(&["task"]);
         let mut modal = SetRecurrenceModal::new(&app);
         modal.handle_key(key(KeyCode::Down));
         modal.handle_key(key(KeyCode::Enter));
@@ -587,8 +583,8 @@ mod tests {
 
     #[test]
     fn the_base_screen_renders_inside_the_app() {
-        let mut app = app(&["task rec:1w"]);
-        app.open_modal(crate::modal::ModalId::SetRecurrence);
+        let mut app = App::fixture(&["task rec:1w"]);
+        app.open_modal(crate::modal::ModalId::SetRecurrence, Instant::now());
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
         terminal
             .draw(|frame| crate::view::render(frame, &app))
@@ -617,7 +613,7 @@ mod tests {
             "the message and the domain limit agree"
         );
         assert!(INVALID_AMOUNT_MESSAGE.contains("1 to 9999"));
-        let mut app = app(&["task"]);
+        let mut app = App::fixture(&["task"]);
         app.push_toast(INVALID_AMOUNT_MESSAGE);
         assert_eq!(
             app.toast_message(Instant::now()),

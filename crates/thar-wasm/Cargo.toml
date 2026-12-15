@@ -20,25 +20,9 @@ wasm-bindgen.workspace = true
 [dev-dependencies]
 serde_json = "1.0"
 
-# The build uses the workspace's custom `wasm` profile, so wasm-pack reads the
-# `custom` metadata table (0.14+). The binaryen wasm-pack falls back to predates
-# the post-MVP features rustc 1.99 emits (bulk memory first), so enable them
-# explicitly.
-#
-# wasm-pack 0.15.1 passes these arguments to whichever `wasm-opt` it runs,
-# including one found on `PATH` (CI installs binaryen from apt). They must stay
-# valid for both the bundled fallback and a system optimizer.
-[package.metadata.wasm-pack.profile.custom]
-wasm-opt = [
-  "-O",
-  "--strip-debug",
-  "--enable-bulk-memory",
-  "--enable-sign-ext",
-  "--enable-mutable-globals",
-  "--enable-nontrapping-float-to-int",
-  "--enable-multivalue",
-  "--enable-reference-types",
-]
+# wasm-pack 0.15.1 runs `wasm-opt -O` for a custom profile against whichever
+# optimizer is on `PATH` or its cached fallback; the workspace `wasm` profile
+# carries the size settings.
 
 [lints]
 workspace = true

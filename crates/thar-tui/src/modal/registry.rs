@@ -78,13 +78,9 @@ mod tests {
     use crate::app::App;
     use crate::modal::ModalId;
 
-    fn app(lines: &[&str]) -> App {
-        App::fixture(lines, 80, 24)
-    }
-
     #[test]
     fn every_modal_id_is_handled_without_a_wildcard() {
-        let app = app(&["one +thar @home"]);
+        let app = App::fixture(&["one +thar @home"]);
         let mut unavailable = Vec::new();
         for id in ModalId::ALL {
             match open(&app, id) {
@@ -105,8 +101,8 @@ mod tests {
 
     #[test]
     fn confirm_never_reports_the_not_available_toast() {
-        let mut app = app(&["one"]);
-        app.open_modal(ModalId::Confirm);
+        let mut app = App::fixture(&["one"]);
+        app.open_modal(ModalId::Confirm, std::time::Instant::now());
         assert!(!app.modals().is_open());
         assert_eq!(
             app.toast_message(std::time::Instant::now()),
@@ -114,7 +110,7 @@ mod tests {
             "Confirm must be a silent no-op"
         );
 
-        app.open_modal(ModalId::Update);
+        app.open_modal(ModalId::Update, std::time::Instant::now());
         assert_eq!(
             app.toast_message(std::time::Instant::now()),
             Some("That screen is not available in this build yet")

@@ -53,7 +53,15 @@ impl core::fmt::Display for LoadError {
     }
 }
 
-impl std::error::Error for LoadError {}
+impl std::error::Error for LoadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Validation(error) => Some(error),
+            Self::InvalidLimit(_) => None,
+            Self::Io(error) | Self::Create(error) => Some(error),
+        }
+    }
+}
 
 impl From<CoreError> for LoadError {
     fn from(error: CoreError) -> Self {
@@ -66,7 +74,7 @@ impl From<CoreError> for LoadError {
 pub struct LoadedFile {
     /// Parsed todos in load order.
     pub todos: Vec<Todo>,
-    /// The exact bytes that were parsed; the startup baseline for
+    /// The exact bytes that were parsed; the initial accepted bytes for
     /// [`crate::sync::FileSync`] (see [`crate::sync::FileSync::new`]).
     pub bytes: Vec<u8>,
 }
@@ -230,4 +238,41 @@ where
     }
 
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+    use std::io;
+
+    use thar_core::CoreError;
+
+    use super::LoadError;
+
+    #[test]
+    fn source_exposes_wrapped_errors() {
+        let validation = LoadError::Validation(CoreError::TooManyLines {
+            line_count: 2,
+            max_read_todos: 1,
+        });
+        assert!(validation.source().is_some());
+
+        let io_error = LoadError::Io(io::Error::other("read failed"));
+        assert_eq!(
+            io_error.source().expect("io source").to_string(),
+            "read failed"
+        );
+
+        let create_error = LoadError::Create(io::Error::other("create failed"));
+        assert_eq!(
+            create_error.source().expect("create source").to_string(),
+            "create failed"
+        );
+
+        assert!(
+            LoadError::InvalidLimit("THAR_MAX_FILE_BYTES")
+                .source()
+                .is_none()
+        );
+    }
 }
