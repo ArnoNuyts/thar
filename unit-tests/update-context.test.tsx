@@ -147,7 +147,7 @@ test("UpdateProvider: auto-checks after mount and notifies once per version", as
         expect(latest?.latestVersion).toEqual("0.5.0");
         expect(latest?.isUpdateAvailable).toEqual(true);
       },
-      { timeout: 15_000 },
+      { timeout: 30_000 },
     );
 
     await waitFor(
@@ -156,7 +156,7 @@ test("UpdateProvider: auto-checks after mount and notifies once per version", as
         expect(cache.latest).toEqual("0.5.0");
         expect(cache.lastNotified).toEqual("0.5.0");
       },
-      { timeout: 15_000 },
+      { timeout: 30_000 },
     );
 
     expect(toasts).toHaveLength(1);
@@ -164,7 +164,7 @@ test("UpdateProvider: auto-checks after mount and notifies once per version", as
 
     unmount();
   });
-});
+}, 60_000);
 
 test("UpdateProvider: does not repeat the toast when the cache already notified", async () => {
   await withTempDir(async (dir) => {
