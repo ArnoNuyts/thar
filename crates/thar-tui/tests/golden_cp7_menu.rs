@@ -13,16 +13,11 @@
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::style::Color;
-use thar_core::{TodoDate, todos_from_lines};
 use thar_tui::modal::geometry;
 use thar_tui::{App, ConfirmRequest, InstallKind, UpdateModel, view};
 
 fn app(lines: &[&str]) -> App {
-    App::new(
-        "todo.txt",
-        todos_from_lines(lines),
-        "2026-11-15".parse::<TodoDate>().expect("valid date"),
-    )
+    App::fixture(lines, 80, 24)
 }
 
 fn draw(app: &App, width: u16, height: u16) -> TestBackend {
@@ -49,10 +44,9 @@ fn screen_lines(backend: &TestBackend) -> Vec<String> {
 /// The active modal's resolved rectangle.
 fn modal_area(app: &App) -> geometry::ModalRect {
     let modal = app.modals().top().expect("an active modal");
-    geometry::resolve(
-        ratatui::layout::Rect::new(0, 0, app.width(), app.height()),
-        modal.width(),
-        modal.body_rows(),
+    geometry::for_modal(
+        ratatui::layout::Rect::new(0, 0, app.width(), app.layout().height),
+        modal,
     )
 }
 
@@ -62,8 +56,9 @@ fn body_row(app: &App, backend: &TestBackend, row: u16) -> String {
     let lines = screen_lines(backend);
     let y = usize::from(rect.body.y + row);
     let line: Vec<char> = lines[y].chars().collect();
-    let start = usize::from(rect.body.x + 1);
-    let width = usize::from(rect.body.width.saturating_sub(2));
+    let content = rect.content();
+    let start = usize::from(content.x);
+    let width = usize::from(content.width);
     line.into_iter()
         .skip(start)
         .take(width)
@@ -130,7 +125,7 @@ fn eighty_by_twenty_four_pins_the_single_todo_menu() {
     assert!(rows[15].ends_with('v'));
 
     // The marker is the secondary colour and the shortcut the primary one.
-    let (marker, marker_colour) = cell(&backend, rect.body.x + 1, rect.body.y);
+    let (marker, marker_colour) = cell(&backend, rect.content().x, rect.body.y);
     assert_eq!(marker, "»");
     assert_eq!(marker_colour, Some(Color::Rgb(0xAF, 0x76, 0xB7)));
     let shortcut_x = rect.body.x + rect.body.width - 3;

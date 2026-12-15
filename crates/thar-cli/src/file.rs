@@ -34,6 +34,8 @@ pub enum LoadError {
     InvalidLimit(&'static str),
     /// The path could not be read.
     Io(io::Error),
+    /// A missing file could not be created.
+    Create(io::Error),
 }
 
 impl core::fmt::Display for LoadError {
@@ -46,6 +48,7 @@ impl core::fmt::Display for LoadError {
                  Fix the environment variable or unset it to use the default."
             ),
             Self::Io(error) => write!(formatter, "Cannot read the todo file: {error}"),
+            Self::Create(error) => write!(formatter, "Cannot create the todo file: {error}"),
         }
     }
 }
@@ -58,17 +61,11 @@ impl From<CoreError> for LoadError {
     }
 }
 
-/// A loaded file plus the limits it used.
+/// A loaded file and the exact bytes it came from.
 #[derive(Debug)]
 pub struct LoadedFile {
     /// Parsed todos in load order.
     pub todos: Vec<Todo>,
-    /// The limits this load used.
-    ///
-    /// The same limits drive the watcher and the save guard, so a reload or a
-    /// save cannot accept a file the startup read would reject (or the
-    /// reverse).
-    pub limits: ReadLimits,
     /// The exact bytes that were parsed; the startup baseline for
     /// [`crate::sync::FileSync`] (see [`crate::sync::FileSync::new`]).
     pub bytes: Vec<u8>,
@@ -88,15 +85,13 @@ pub fn load_with_limits(path: &Path, limits: &ReadLimits) -> Result<LoadedFile, 
     let bytes = match read_bytes(path, limits) {
         Ok(bytes) => bytes,
         Err(LoadError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-            thar_store::ensure_file(path)
-                .map_err(|error| LoadError::Io(io::Error::other(error)))?;
+            thar_store::ensure_file(path).map_err(LoadError::Create)?;
             read_bytes(path, limits)?
         }
         Err(error) => return Err(error),
     };
     Ok(LoadedFile {
         todos: parse_bytes(&bytes, limits)?,
-        limits: *limits,
         bytes,
     })
 }
@@ -156,12 +151,8 @@ pub fn read_bytes(path: &Path, limits: &ReadLimits) -> Result<Vec<u8>, LoadError
 ///
 /// Returns [`LoadError::Validation`] for a byte/line/character limit violation.
 pub fn parse_bytes(bytes: &[u8], limits: &ReadLimits) -> Result<Vec<Todo>, LoadError> {
-    validate_file_bytes(bytes.len() as u64, limits)?;
-
     let text = String::from_utf8_lossy(bytes);
-
     validate_file_bytes(text.len() as u64, limits)?;
-
     Ok(parse_file(&text, limits)?)
 }
 

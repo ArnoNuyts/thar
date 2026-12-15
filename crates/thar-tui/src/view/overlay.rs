@@ -34,7 +34,7 @@ pub fn render(frame: &mut Frame, app: &App) {
         return;
     };
 
-    let rect = modal::geometry::resolve(frame.area(), active.width(), active.body_rows());
+    let rect = modal::geometry::for_modal(frame.area(), active);
     let area = rect.area;
 
     // The whole 50% box is opaque: the list background fills the outer

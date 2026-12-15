@@ -14,14 +14,14 @@ unchanged.
 
 | Area         | Change                                                                                                                                                                                                                                                                       |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Watcher      | New `crates/thar-cli/src/sync.rs` with `FileSync`, `ReloadOutcome`, `bounded_message` and the poll/debounce/suppression constants. std only (`fs::metadata`, `fs::File`).                                                                                                    |
+| Watcher      | New `crates/thar-cli/src/sync.rs` with `FileSync`, `ReloadOutcome` and the poll/debounce/suppression constants. std only (`fs::metadata`, `fs::File`).                                                                                                                    |
 | Event loop   | `terminal::run_tui` owns one `FileSync`, extends the `event::poll` timeout with the watcher deadline, and calls `apply_reload` after every event or timeout. The watcher starts from the bytes the initial load parsed, not a second read.                                   |
 | Reload       | Reads the bytes once, lossy-decodes and parses with the startup `ReadLimits`, calls `App::reloaded` (which calls `set_todos`, clearing the undo history), adopts the parsed bytes as the watcher baseline (the save guard's `expected` bytes), and toasts `File reloaded`.   |
 | Failure      | Sets `app.load_error`, toasts the bounded message, cancels a pending save and blocks further saves until a later reload succeeds.                                                                                                                                            |
 | Recovery     | `App::reloaded` clears `load_error`, so `App::writable()` is true again and the next mutation saves. When the file returns with the already-accepted bytes, the host re-parses `FileSync::baseline()` and calls `App::reloaded`, so unsaved edits are not reported as saved. |
 | Save refusal | `StoreError::ChangedOnDisk` keeps the target untouched, shows one bounded toast, keeps the list dirty and retries with the app's 1 s backoff; the watcher normally reloads the external file first, which clears the dirty state.                                            |
-| Store        | `FileSync` owns the baseline; `SaveGuard::save(todos, expected)` compares against it and returns the written bytes; `atomic::write_atomic` gained a debug-only `THAR_SAVE_CRASH=before-rename` abort hook.                                                                   |
-| Tests        | `crates/thar-cli/tests/write_safety.rs` (18 `#[test]`s: 17 passing + 1 ignored helper) and `crates/thar-cli/tests/pty/cp7_sync.rs` (5 passing + 1 ignored generator).                                                                                                        |
+| Store        | `FileSync` owns the `SaveGuard` and baseline; `SaveGuard::save(todos, expected)` compares against the baseline and returns the written bytes; `atomic::write_atomic` gained a debug-only `THAR_SAVE_CRASH=before-rename` abort hook.                                         |
+| Tests        | `crates/thar-cli/tests/write_safety.rs` and `crates/thar-cli/tests/pty/cp7_sync.rs`.                                                                                                                                                                                        |
 | Asset        | `docs/rust-port/assets/cp7-sync.png` from a real 100×30 PTY frame.                                                                                                                                                                                                           |
 
 ## Policy
@@ -36,14 +36,12 @@ Constants in `thar-cli::sync`, chosen to match
 | `POLL_INTERVAL`     | 250 ms | Metadata is checked at most four times a second while idle.                                                 |
 | `RELOAD_DEBOUNCE`   | 500 ms | Quiet period from the last metadata change before the file is read. A second change restarts it.            |
 | `SELF_WRITE_WINDOW` | 1 s    | Reloads are suppressed this long after a successful save, matching the hook's `lastWriteTime < 1000` guard. |
-| `MAX_MESSAGE_CHARS` | 300    | Same bound as `MAX_DISPLAY_ERROR_CHARS` in `logic/display-safety.ts`.                                       |
 
 The watcher compares `(mtime, length)` against the last observed stamp. When a
 stamp changes it arms the debounce; when the debounce expires it reads the file
 and compares the **bytes** with the last accepted content. A touch (mtime
-changes, bytes do not) therefore costs one read and produces no reload. The
-number of content reads is exposed as `FileSync::content_reads()` so a test can
-prove the byte compare ran instead of the change being missed.
+changes, bytes do not) therefore costs one read and produces no reload. A test
+proves the byte compare ran instead of the change being missed.
 
 A missing file is a change too: the reload reports an unreadable file instead of
 creating an empty one, so an external delete is never silently turned into an
@@ -72,8 +70,7 @@ of truth. `App::reloaded` cancels the pending save by construction.
 When a save fails with `StoreError::ChangedOnDisk`:
 
 - the target is not written (`SaveGuard::save` compares the current bytes
-  with the `expected` bytes supplied by `FileSync` and refuses before
-  writing);
+  with the baseline bytes held by `FileSync` and refuses before writing);
 - the action bar shows one bounded `Save failed: … changed on disk …` toast and
   `App::save_error` records it;
 - the list stays dirty and the app retries after its 1 s backoff; the watcher
@@ -98,9 +95,10 @@ persists the next mutation.
 
 ### Bounds
 
-Every failure message goes through `bounded_message`, which sanitizes control
-characters (`logic/display-safety.ts` escapes them as `\uXXXX`), trims, maps an
-empty message to `Unknown error`, and truncates at 300 characters. The action
+The app bounds every failure message (`App`, via `thar_tui::display`):
+control characters are sanitized (`logic/display-safety.ts` escapes them as
+`\uXXXX`), trimmed, an empty message maps to `Unknown error`, and the text
+truncates at `MAX_MESSAGE_CHARS` (300). The action
 bar additionally clips the toast to the free width, so a long path cannot push
 the action items off screen.
 
@@ -152,10 +150,9 @@ cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-features
 ```
 
-Results at this checkpoint: fmt clean, clippy clean, workspace tests green. New coverage:
-`thar-cli` unit 15, `tests/write_safety.rs` 18 tests (17 passed + 1 ignored
-helper), `tests/pty` 17 passed + 3 ignored generators, plus every pre-existing
-CP6/CP7 suite.
+Results at this checkpoint: fmt clean, clippy clean, workspace tests green. New
+coverage lives in `crates/thar-cli/tests/write_safety.rs` and
+`crates/thar-cli/tests/pty/cp7_sync.rs`, plus every pre-existing CP6/CP7 suite.
 
 The screenshot generator, rerun from the repository root:
 

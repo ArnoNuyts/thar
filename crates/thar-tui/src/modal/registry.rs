@@ -77,14 +77,9 @@ mod tests {
     use super::{OpenError, open};
     use crate::app::App;
     use crate::modal::ModalId;
-    use thar_core::{TodoDate, todos_from_lines};
 
     fn app(lines: &[&str]) -> App {
-        App::new(
-            "todo.txt",
-            todos_from_lines(lines),
-            "2026-11-15".parse::<TodoDate>().expect("valid date"),
-        )
+        App::fixture(lines, 80, 24)
     }
 
     #[test]

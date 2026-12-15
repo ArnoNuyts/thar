@@ -156,7 +156,7 @@ impl Modal for ConfirmModal {
             .saturating_add(2)
     }
 
-    fn resize(&mut self, width: u16, _height: u16) {
+    fn resize(&mut self, width: u16) {
         self.terminal_width = width;
     }
 
@@ -179,7 +179,12 @@ impl Modal for ConfirmModal {
         let base = Style::default()
             .fg(theme::FOREGROUND)
             .bg(theme::MODAL_BACKGROUND);
-        message_modal::render_lines(frame, rect, &self.message_lines(), |_| base);
+        let lines: Vec<_> = self
+            .message_lines()
+            .into_iter()
+            .map(|line| (line, base))
+            .collect();
+        message_modal::render_lines(frame, rect, &lines);
 
         super::buttons::render(
             frame,
@@ -196,8 +201,10 @@ impl Modal for ConfirmModal {
 mod tests {
     use super::{BUTTON_LABELS, ConfirmModal, ConfirmRequest};
     use crate::event::{MouseInput, MouseKind};
-    use crate::modal::{Action, Modal, ModalId, Outcome, message_modal};
+    use crate::modal::geometry;
+    use crate::modal::{Action, Modal, ModalId, Outcome};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::layout::Rect;
     use thar_core::TodoId;
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -293,25 +300,20 @@ mod tests {
     #[test]
     fn clicking_the_left_half_confirms_and_the_right_half_cancels() {
         let mut modal = modal();
-        let rect = message_modal::geometry(100, 30, modal.width(), modal.body_rows());
+        let rect = geometry::for_modal(Rect::new(0, 0, 100, 30), &modal);
         let button_y = rect.body.y + modal.button_row();
-        let left = MouseInput {
-            kind: MouseKind::LeftClick,
-            x: rect.area.x + 3,
-            y: button_y + 1,
-            shift: false,
-        };
+        let content = rect.content();
+        let left = MouseInput::at(MouseKind::LeftClick, content.x + 1, button_y);
         assert_eq!(
             actions(modal.handle_mouse(rect, left)),
             vec![Action::Close, Action::ArchiveCompleted]
         );
 
-        let right = MouseInput {
-            kind: MouseKind::LeftClick,
-            x: rect.area.x + rect.area.width - 3,
-            y: button_y + 1,
-            shift: false,
-        };
+        let right = MouseInput::at(
+            MouseKind::LeftClick,
+            content.x + content.width - 1,
+            button_y,
+        );
         assert!(matches!(modal.handle_mouse(rect, right), Outcome::Close));
     }
 }

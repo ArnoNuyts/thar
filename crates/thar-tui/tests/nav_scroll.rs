@@ -5,17 +5,11 @@
 //! rows), the `"None"` header is row 0, and the viewport keeps one row of
 //! padding below (or above) the cursor when the range allows it.
 
-use thar_core::{TodoDate, TodoId, todos_from_lines};
+use thar_core::TodoId;
 use thar_tui::{App, input, nav};
 
 fn app_with(lines: &[&str], width: u16, height: u16) -> App {
-    let mut app = App::new(
-        "todo.txt",
-        todos_from_lines(lines),
-        "2026-11-15".parse::<TodoDate>().expect("valid date"),
-    );
-    app.resize(width, height);
-    app
+    App::fixture(lines, width, height)
 }
 
 fn tasks(count: usize) -> Vec<String> {

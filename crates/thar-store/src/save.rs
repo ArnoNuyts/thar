@@ -7,6 +7,7 @@
 //! current file shape" rule, implemented before the write rather than after it.
 
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use thar_core::{ReadLimits, Todo, serialize_file, validate_file_bytes, validate_file_content};
@@ -43,8 +44,8 @@ impl SaveGuard {
 
     /// Serialize and atomically replace the file.
     ///
-    /// The argument is any `ExactSizeIterator` of `&Todo`, so a caller that
-    /// shares todos through `Rc<Todo>` can save without cloning the values.
+    /// The argument is any iterator of `&Todo`, so a caller that shares todos
+    /// through `Rc<Todo>` can save without cloning the values.
     ///
     /// `expected` is the accepted baseline owned by the file watcher. A target
     /// that differs from it (including a file deleted after a non-empty
@@ -61,7 +62,7 @@ impl SaveGuard {
     /// untouched on every error.
     pub fn save<'a>(
         &mut self,
-        todos: impl ExactSizeIterator<Item = &'a Todo>,
+        todos: impl IntoIterator<Item = &'a Todo>,
         expected: &[u8],
     ) -> Result<Vec<u8>, StoreError> {
         let text = serialize_file(todos);
@@ -69,9 +70,8 @@ impl SaveGuard {
         validate_file_bytes(text.len() as u64, &self.limits)?;
         let bytes = text.into_bytes();
 
-        let current = match fs::read(&self.path) {
+        let current = match read_current(&self.path, expected.len().saturating_add(1)) {
             Ok(current) => current,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(StoreError::io(&self.path, error)),
         };
         if current != expected {
@@ -92,6 +92,18 @@ impl SaveGuard {
     }
 }
 
+/// Read at most `limit` bytes of `path`, returning empty for a missing file.
+fn read_current(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::new();
+    file.take(limit as u64).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Create an empty todo file if it does not exist.
 ///
 /// Creation is exclusive, matching `createEmptyFileExclusively` in
@@ -100,16 +112,16 @@ impl SaveGuard {
 ///
 /// # Errors
 ///
-/// Returns a [`StoreError::Io`] when the file cannot be created.
-pub fn ensure_file(path: &Path) -> Result<(), StoreError> {
+/// Returns the operating-system error when the file cannot be created.
+pub fn ensure_file(path: &Path) -> io::Result<()> {
     match fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
     {
         Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(StoreError::io(path, error)),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
     }
 }
 
@@ -119,11 +131,7 @@ mod tests {
     use crate::backup::BackupPolicy;
     use crate::error::StoreError;
     use crate::test_support::temp_dir;
-    use thar_core::{CoreError, ReadLimits, Todo, todos_from_lines};
-
-    fn todos(lines: &[&str]) -> Vec<Todo> {
-        todos_from_lines(lines)
-    }
+    use thar_core::{CoreError, ReadLimits, todos_from_lines};
 
     #[test]
     fn saves_bytes_and_updates_the_baseline() {
@@ -132,14 +140,16 @@ mod tests {
         std::fs::write(&path, b"old\n").expect("seed");
         let mut guard = SaveGuard::new(&path, ReadLimits::DEFAULT, BackupPolicy::Bak);
 
-        let written = guard.save(todos(&["new"]).iter(), b"old\n").expect("save");
+        let written = guard
+            .save(todos_from_lines(["new"]).iter(), b"old\n")
+            .expect("save");
         assert_eq!(written, b"new\n");
         assert!(crate::backup::backup_path(&path).exists());
         assert_eq!(std::fs::read(&path).expect("read"), b"new\n");
 
         // A second save is allowed when it passes the bytes the caller adopted.
         guard
-            .save(todos(&["newer"]).iter(), &written)
+            .save(todos_from_lines(["newer"]).iter(), &written)
             .expect("save again");
         assert_eq!(std::fs::read(&path).expect("read"), b"newer\n");
     }
@@ -153,7 +163,7 @@ mod tests {
 
         std::fs::write(&path, b"external\n").expect("external edit");
         let error = guard
-            .save(todos(&["mine"]).iter(), b"old\n")
+            .save(todos_from_lines(["mine"]).iter(), b"old\n")
             .expect_err("refused");
         assert!(matches!(error, StoreError::ChangedOnDisk { .. }));
         assert_eq!(std::fs::read(&path).expect("read"), b"external\n");
@@ -168,7 +178,7 @@ mod tests {
         std::fs::remove_file(&path).expect("delete");
 
         let error = guard
-            .save(todos(&["mine"]).iter(), b"old\n")
+            .save(todos_from_lines(["mine"]).iter(), b"old\n")
             .expect_err("refused");
         assert!(matches!(error, StoreError::ChangedOnDisk { .. }));
         assert!(!path.exists());
@@ -187,7 +197,7 @@ mod tests {
         let mut guard = SaveGuard::new(&path, limits, BackupPolicy::None);
 
         let error = guard
-            .save(todos(&["new"]).iter(), b"old\n")
+            .save(todos_from_lines(["new"]).iter(), b"old\n")
             .expect_err("refused");
         assert!(
             matches!(
@@ -214,7 +224,7 @@ mod tests {
         let mut guard = SaveGuard::new(&path, limits, BackupPolicy::None);
 
         let error = guard
-            .save(todos(&["long"]).iter(), b"old\n")
+            .save(todos_from_lines(["long"]).iter(), b"old\n")
             .expect_err("refused");
         assert!(
             matches!(error, StoreError::Invalid(CoreError::LineTooLong { .. })),
@@ -228,8 +238,7 @@ mod tests {
         let directory = temp_dir("guard-many");
         let path = directory.join("todo.txt");
         let lines: Vec<String> = (0..10_001).map(|index| format!("item {index}")).collect();
-        let borrowed: Vec<&str> = lines.iter().map(String::as_str).collect();
-        let todos = todos_from_lines(&borrowed);
+        let todos = todos_from_lines(&lines);
         let limits = ReadLimits {
             max_read_todos: 20_000,
             ..ReadLimits::DEFAULT

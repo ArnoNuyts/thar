@@ -460,14 +460,9 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::style::{Color, Modifier, Style};
-    use thar_core::TodoDate;
 
     fn app(lines: &[&str]) -> App {
-        App::new(
-            "todo.txt",
-            thar_core::todos_from_lines(lines),
-            "2026-11-15".parse::<TodoDate>().expect("valid date"),
-        )
+        App::fixture(lines, 80, 24)
     }
 
     fn screen(app: &App, width: u16, height: u16) -> String {
@@ -621,7 +616,7 @@ mod tests {
     fn a_failed_reload_is_shown_in_the_action_bar() {
         let mut app = app(&["one"]);
         app.resize(100, 10);
-        app.reload_failed("todo.txt is unreadable");
+        app.reload_failed("todo.txt is unreadable", std::time::Instant::now());
         let screen = screen(&app, 100, 10);
         let bar = screen.lines().last().expect("action bar");
         assert!(bar.contains("todo.txt is unreadable"), "{bar:?}");
@@ -638,7 +633,7 @@ mod tests {
     fn a_load_error_is_shown_in_the_empty_state() {
         let mut app = app(&[]);
         app.resize(80, 10);
-        app.reload_failed("todo.txt not found");
+        app.reload_failed("todo.txt not found", std::time::Instant::now());
         let screen = screen(&app, 80, 10);
         assert!(screen.contains("todo.txt not found"));
         assert!(screen.contains("Fix the todo file to resume saving."));

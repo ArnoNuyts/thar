@@ -5,9 +5,8 @@
 //! the app's control-flow context (search focus, an open suggestion popup,
 //! single vs multi select).
 //!
-//! Mouse coordinates are the ones `thar-cli` produces: 1-based terminal cells.
-//! [`handle_mouse_event`] converts them once to the 0-based screen cells that
-//! [`crate::layout::Layout`] uses.
+//! Mouse coordinates are 0-based terminal cells, as crossterm reports them and
+//! as [`crate::layout::Layout`] uses them.
 //!
 //! # Search parity
 //!
@@ -236,30 +235,14 @@ fn search_key(key: KeyEvent) -> Option<Command> {
     }
 }
 
-/// A 0-based screen cell converted from a 1-based [`MouseInput`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ScreenCell {
-    x: u16,
-    y: u16,
-}
-
-impl ScreenCell {
-    fn from_mouse(mouse: MouseInput) -> Self {
-        Self {
-            x: mouse.x.saturating_sub(1),
-            y: mouse.y.saturating_sub(1),
-        }
-    }
-}
-
 /// Remember a pointer position for the action bar's hover feedback.
 ///
 /// Wheel events do not move the pointer, so they keep the previous cell. A
 /// modal owns the pointer while it is open, but tracking still updates the
 /// cell so the bar's hover is correct again once the modal closes.
-fn track_pointer(app: &mut App, mouse: MouseInput, cell: ScreenCell) {
+fn track_pointer(app: &mut App, mouse: MouseInput) {
     if matches!(mouse.kind, MouseKind::Move | MouseKind::LeftClick) {
-        app.set_pointer(cell.x, cell.y);
+        app.set_pointer(mouse.x, mouse.y);
     }
 }
 
@@ -271,19 +254,9 @@ fn track_pointer(app: &mut App, mouse: MouseInput, cell: ScreenCell) {
 /// a todo row selects it (shift extends) and focuses the list; clicks on
 /// headers, the search bar and empty space are ignored. A returned command is
 /// the real command for the clicked action-bar item or double-click target.
-pub fn handle_mouse(
+pub(crate) fn handle_mouse(
     app: &mut App,
     mouse: MouseInput,
-    last_click: Option<LastClick>,
-    now: Instant,
-) -> (Option<LastClick>, Option<Command>) {
-    handle_mouse_at(app, mouse, ScreenCell::from_mouse(mouse), last_click, now)
-}
-
-fn handle_mouse_at(
-    app: &mut App,
-    mouse: MouseInput,
-    cell: ScreenCell,
     last_click: Option<LastClick>,
     now: Instant,
 ) -> (Option<LastClick>, Option<Command>) {
@@ -303,7 +276,7 @@ fn handle_mouse_at(
             (last_click, None)
         }
         MouseKind::Move => (last_click, None),
-        MouseKind::LeftClick => left_click(app, mouse, cell, last_click, now),
+        MouseKind::LeftClick => left_click(app, mouse, last_click, now),
     }
 }
 
@@ -311,7 +284,6 @@ fn handle_mouse_at(
 fn left_click(
     app: &mut App,
     mouse: MouseInput,
-    cell: ScreenCell,
     last_click: Option<LastClick>,
     now: Instant,
 ) -> (Option<LastClick>, Option<Command>) {
@@ -323,9 +295,9 @@ fn left_click(
         at: now,
     };
 
-    if layout.is_action_row(cell.y) {
+    if layout.is_action_row(mouse.y) {
         let command = layout
-            .action_item_at_cell(cell.x, cell.y)
+            .action_item_at_cell(mouse.x, mouse.y)
             .map(|command| match command {
                 // The bar's Menu item follows the same range rule as the keymap.
                 Command::Open(ModalId::TodoMenu) => Command::Open(menu_for(app)),
@@ -334,7 +306,7 @@ fn left_click(
         return (last_click, command);
     }
 
-    let Some(relative) = layout.row_at(cell.y) else {
+    let Some(relative) = layout.row_at(mouse.y) else {
         return (Some(record), None);
     };
     let row = app.offset() + relative;
@@ -433,12 +405,11 @@ pub fn handle_mouse_event(
     last_click: Option<LastClick>,
     now: Instant,
 ) -> Option<LastClick> {
-    let cell = ScreenCell::from_mouse(mouse);
-    track_pointer(app, mouse, cell);
+    track_pointer(app, mouse);
     if app.handle_modal_mouse(mouse, now) {
         return last_click;
     }
-    let (next, command) = handle_mouse_at(app, mouse, cell, last_click, now);
+    let (next, command) = handle_mouse(app, mouse, last_click, now);
     if let Some(command) = command {
         apply(app, command, now);
     }
@@ -529,15 +500,14 @@ pub fn apply(app: &mut App, command: Command, now: Instant) {
     }
 }
 
-/// Is the 1-based terminal column on the checkbox of a todo row?
+/// Is the 0-based terminal column on the checkbox of a todo row?
 ///
 /// The window comes from [`checkbox_columns`], the same table the renderer and
 /// the Ink list use, so a prefix change cannot leave the double-click checkbox
 /// test pointing at the wrong columns.
 #[must_use]
 pub fn clicked_checkbox(app: &App, x: u16) -> bool {
-    let columns = checkbox_columns(app.max_todo_number_digits());
-    columns.contains(&x.saturating_sub(1))
+    checkbox_columns(app.max_todo_number_digits()).contains(&x)
 }
 
 #[cfg(test)]
@@ -551,7 +521,7 @@ mod tests {
     use crate::modal::{ModalId, UpdateModel};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
     use std::time::{Duration, Instant};
-    use thar_core::{Priority, TodoDate};
+    use thar_core::Priority;
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, modifiers)
@@ -562,13 +532,7 @@ mod tests {
     }
 
     fn app(lines: &[&str]) -> App {
-        let mut app = App::new(
-            "todo.txt",
-            thar_core::todos_from_lines(lines),
-            "2026-11-15".parse::<TodoDate>().expect("valid date"),
-        );
-        app.resize(40, 10);
-        app
+        App::fixture(lines, 40, 10)
     }
 
     #[test]
@@ -740,12 +704,7 @@ mod tests {
         let mut app = app(&["one", "two"]);
         // Rows: None header at screen row 1, todo 1 at row 2, todo 2 at row 3.
         let now = now();
-        let mouse = MouseInput {
-            kind: MouseKind::LeftClick,
-            x: 4,
-            y: 3,
-            shift: false,
-        };
+        let mouse = MouseInput::at(MouseKind::LeftClick, 3, 2);
         let (last, command) = handle_mouse(&mut app, mouse, None, now);
         assert_eq!(command, None);
         assert_eq!(
@@ -763,12 +722,7 @@ mod tests {
         let before = app.cursor();
         handle_mouse(
             &mut app,
-            MouseInput {
-                kind: MouseKind::LeftClick,
-                x: 1,
-                y: 1,
-                shift: false,
-            },
+            MouseInput::at(MouseKind::LeftClick, 0, 0),
             None,
             now(),
         );

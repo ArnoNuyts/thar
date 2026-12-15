@@ -459,13 +459,9 @@ impl Modal for Menu {
         let base = Style::default()
             .fg(theme::FOREGROUND)
             .bg(theme::MODAL_BACKGROUND);
-        let content_x = rect.body.x.saturating_add(1);
-        let content_right = rect
-            .body
-            .x
-            .saturating_add(rect.body.width)
-            .saturating_sub(2);
-        let content_width = usize::from(content_right.saturating_sub(content_x));
+        let content = rect.content();
+        let content_x = content.x;
+        let content_width = usize::from(content.width.saturating_sub(1));
 
         for (index, item) in items.iter().enumerate() {
             let offset = u16::try_from(index).unwrap_or(u16::MAX);
@@ -523,11 +519,7 @@ mod tests {
     }
 
     fn rect(menu: &Menu) -> crate::modal::ModalRect {
-        crate::modal::geometry::resolve(
-            ratatui::layout::Rect::new(0, 0, 100, 30),
-            menu.width(),
-            menu.body_rows(),
-        )
+        crate::modal::geometry::for_modal(ratatui::layout::Rect::new(0, 0, 100, 30), menu)
     }
 
     fn shortcut_key(shortcut: &str) -> KeyEvent {
@@ -687,12 +679,7 @@ mod tests {
     fn a_click_uses_the_visible_rows_without_a_selection() {
         let mut menu = empty();
         let rect = rect(&menu);
-        let click = MouseInput {
-            kind: MouseKind::LeftClick,
-            x: rect.body.x + 1,
-            y: rect.body.y + 3,
-            shift: false,
-        };
+        let click = MouseInput::at(MouseKind::LeftClick, rect.content().x, rect.body.y + 2);
         assert_eq!(action_of(menu.handle_mouse(rect, click)), Action::Undo);
         assert_eq!(menu.selected(), 2);
     }
@@ -746,21 +733,11 @@ mod tests {
         let mut menu = single();
         let rect = rect(&menu);
         // Row 4 is Set Threshold Date.
-        let hover = MouseInput {
-            kind: MouseKind::Move,
-            x: rect.body.x + 1,
-            y: rect.body.y + 5,
-            shift: false,
-        };
+        let hover = MouseInput::at(MouseKind::Move, rect.content().x, rect.body.y + 4);
         assert!(matches!(menu.handle_mouse(rect, hover), Outcome::Continue));
         assert_eq!(menu.selected(), 4);
 
-        let click = MouseInput {
-            kind: MouseKind::LeftClick,
-            x: rect.body.x + 1,
-            y: rect.body.y + 8,
-            shift: false,
-        };
+        let click = MouseInput::at(MouseKind::LeftClick, rect.content().x, rect.body.y + 7);
         assert_eq!(
             action_of(menu.handle_mouse(rect, click)),
             Action::Open(ModalId::AddProject)

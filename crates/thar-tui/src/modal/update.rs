@@ -15,7 +15,7 @@ use ratatui::style::{Modifier, Style};
 
 use crate::event::MouseInput;
 use crate::modal::buttons::Row;
-use crate::modal::geometry::ModalRect;
+use crate::modal::geometry::{self, ModalRect};
 use crate::modal::text;
 use crate::modal::{Action, Modal, ModalId, ModalWidth, Outcome, message_modal};
 use crate::theme;
@@ -110,12 +110,6 @@ impl Default for UpdateModel {
 }
 
 impl UpdateModel {
-    /// The four content lines, in the Ink order.
-    #[must_use]
-    pub fn content(&self) -> String {
-        self.source_lines().join("\n")
-    }
-
     fn source_lines(&self) -> [String; 4] {
         let latest = self.latest_version.as_deref().unwrap_or("unknown");
         [
@@ -145,22 +139,32 @@ impl UpdateAction {
     }
 }
 
+const SELF_UPDATE_ACTIONS: [UpdateAction; 3] = [
+    UpdateAction::UpdateNow,
+    UpdateAction::Later,
+    UpdateAction::Skip,
+];
+const DEFAULT_ACTIONS: [UpdateAction; 2] = [UpdateAction::Later, UpdateAction::Skip];
+
 /// The update-available screen.
 pub struct UpdateModal {
     model: UpdateModel,
     /// Shared button row, in [`UpdateModal::actions`] order.
     buttons: Row,
     terminal_width: u16,
+    lines: Vec<(String, Style)>,
 }
 
 impl UpdateModal {
     /// An update screen sized for the terminal it will open in.
     #[must_use]
     pub fn new(model: UpdateModel, terminal_width: u16) -> Self {
+        let lines = wrapped_content_lines(&model, ModalWidth::Percent(70), terminal_width);
         Self {
             model,
             buttons: Row::default(),
             terminal_width,
+            lines,
         }
     }
 
@@ -170,59 +174,17 @@ impl UpdateModal {
         &self.model
     }
 
-    fn width_for(&self) -> ModalWidth {
-        ModalWidth::Percent(70)
-    }
-
     /// The visible actions, which depend on whether self-update is possible.
-    fn actions(&self) -> Vec<UpdateAction> {
+    fn actions(&self) -> &'static [UpdateAction] {
         if self.model.can_self_update {
-            vec![
-                UpdateAction::UpdateNow,
-                UpdateAction::Later,
-                UpdateAction::Skip,
-            ]
+            &SELF_UPDATE_ACTIONS
         } else {
-            vec![UpdateAction::Later, UpdateAction::Skip]
+            &DEFAULT_ACTIONS
         }
     }
 
-    fn styled_content_lines(&self) -> Vec<(String, Style)> {
-        let base = Style::default()
-            .fg(theme::FOREGROUND)
-            .bg(theme::MODAL_BACKGROUND);
-        let styles = [
-            base,
-            base.fg(theme::MUTED).add_modifier(Modifier::DIM),
-            base,
-            base.fg(theme::INFO),
-        ];
-        let width = self.content_width();
-        self.model
-            .source_lines()
-            .into_iter()
-            .zip(styles)
-            .flat_map(|(line, style)| {
-                text::wrap(line.as_str(), width)
-                    .into_iter()
-                    .map(move |wrapped| (wrapped, style))
-            })
-            .collect()
-    }
-
-    fn content_lines(&self) -> Vec<String> {
-        self.styled_content_lines()
-            .into_iter()
-            .map(|(line, _)| line)
-            .collect()
-    }
-
-    fn content_width(&self) -> u16 {
-        message_modal::content_width(self.width_for(), self.terminal_width)
-    }
-
     fn button_row(&self) -> u16 {
-        message_modal::button_row(self.content_lines().len())
+        message_modal::button_row(self.lines.len())
     }
 
     fn activate(&self, index: usize) -> Outcome {
@@ -248,6 +210,33 @@ impl UpdateModal {
     }
 }
 
+fn wrapped_content_lines(
+    model: &UpdateModel,
+    width: ModalWidth,
+    terminal_width: u16,
+) -> Vec<(String, Style)> {
+    let base = Style::default()
+        .fg(theme::FOREGROUND)
+        .bg(theme::MODAL_BACKGROUND);
+    let styles = [
+        base,
+        base.fg(theme::MUTED).add_modifier(Modifier::DIM),
+        base,
+        base.fg(theme::INFO),
+    ];
+    let width = geometry::content_width(width, terminal_width);
+    model
+        .source_lines()
+        .into_iter()
+        .zip(styles)
+        .flat_map(|(line, style)| {
+            text::wrap(line.as_str(), width)
+                .into_iter()
+                .map(move |wrapped| (wrapped, style))
+        })
+        .collect()
+}
+
 impl Modal for UpdateModal {
     fn id(&self) -> ModalId {
         ModalId::Update
@@ -258,17 +247,18 @@ impl Modal for UpdateModal {
     }
 
     fn width(&self) -> ModalWidth {
-        self.width_for()
+        ModalWidth::Percent(70)
     }
 
     fn body_rows(&self) -> u16 {
-        u16::try_from(self.content_lines().len())
+        u16::try_from(self.lines.len())
             .unwrap_or(u16::MAX)
             .saturating_add(2)
     }
 
-    fn resize(&mut self, width: u16, _height: u16) {
+    fn resize(&mut self, width: u16) {
         self.terminal_width = width;
+        self.lines = wrapped_content_lines(&self.model, self.width(), width);
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> Outcome {
@@ -287,14 +277,7 @@ impl Modal for UpdateModal {
     }
 
     fn render(&self, frame: &mut Frame, rect: ModalRect) {
-        let styled = self.styled_content_lines();
-        let (lines, styles): (Vec<String>, Vec<Style>) = styled.into_iter().unzip();
-        let base = Style::default()
-            .fg(theme::FOREGROUND)
-            .bg(theme::MODAL_BACKGROUND);
-        message_modal::render_lines(frame, rect, &lines, |index| {
-            styles.get(index).copied().unwrap_or(base)
-        });
+        message_modal::render_lines(frame, rect, &self.lines);
 
         let labels: Vec<&str> = self.actions().iter().map(|action| action.label()).collect();
         super::buttons::render(
@@ -312,11 +295,13 @@ impl Modal for UpdateModal {
 mod tests {
     use super::{InstallKind, SELF_UPDATE_MESSAGE, UpdateModal, UpdateModel};
     use crate::event::{MouseInput, MouseKind};
-    use crate::modal::{Action, Modal, ModalId, Outcome, message_modal};
+    use crate::modal::geometry;
+    use crate::modal::{Action, Modal, ModalId, Outcome};
     use crate::theme;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::layout::Rect;
     use ratatui::style::Modifier;
 
     fn model(can_self_update: bool) -> UpdateModel {
@@ -343,7 +328,7 @@ mod tests {
 
     #[test]
     fn the_content_lines_match_the_ink_modal() {
-        let content = model(true).content();
+        let content = model(true).source_lines().join("\n");
         assert!(content.contains("Current: v0.4.0  →  Latest: v0.5.0"));
         assert!(content.contains("Install method: npm (global)"));
         assert!(content.contains("Command: npm install -g"));
@@ -423,25 +408,15 @@ mod tests {
     #[test]
     fn the_mouse_map_is_proportional() {
         let mut modal = UpdateModal::new(model(true), 100);
-        let rect = message_modal::geometry(100, 30, modal.width(), modal.body_rows());
+        let rect = geometry::for_modal(Rect::new(0, 0, 100, 30), &modal);
         let button_y = rect.body.y + modal.button_row();
         // 70 wide with three actions over the 65 content columns: 0..=20
         // update, 21..=41 later, 42..=64 skip.
-        let hover = MouseInput {
-            kind: MouseKind::Move,
-            x: rect.area.x + 50,
-            y: button_y + 1,
-            shift: false,
-        };
+        let hover = MouseInput::at(MouseKind::Move, rect.area.x + 50, button_y);
         assert!(matches!(modal.handle_mouse(rect, hover), Outcome::Continue));
         assert_eq!(modal.buttons.hovered, Some(2));
 
-        let click = MouseInput {
-            kind: MouseKind::LeftClick,
-            x: rect.area.x + 10,
-            y: button_y + 1,
-            shift: false,
-        };
+        let click = MouseInput::at(MouseKind::LeftClick, rect.area.x + 10, button_y);
         assert_eq!(
             actions(modal.handle_mouse(rect, click)),
             vec![Action::Close, Action::Toast(SELF_UPDATE_MESSAGE.to_owned())]
@@ -452,7 +427,7 @@ mod tests {
     fn styles_follow_the_source_lines_when_the_first_line_wraps() {
         let modal = UpdateModal::new(model(true), 40);
         assert!(modal.body_rows() > 6, "the first source line must wrap");
-        let rect = message_modal::geometry(40, 30, modal.width(), modal.body_rows());
+        let rect = geometry::for_modal(Rect::new(0, 0, 40, 30), &modal);
         let mut terminal = Terminal::new(TestBackend::new(40, 30)).expect("test terminal");
         terminal
             .draw(|frame| modal.render(frame, rect))

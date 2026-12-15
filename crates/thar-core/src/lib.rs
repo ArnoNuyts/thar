@@ -130,11 +130,11 @@ pub fn parse_file(data: &str, limits: &ReadLimits) -> Result<Vec<Todo>, CoreErro
 /// Test support exposed so the workspace crates share one fixture builder.
 #[doc(hidden)]
 #[must_use]
-pub fn todos_from_lines(lines: &[&str]) -> Vec<Todo> {
+pub fn todos_from_lines(lines: impl IntoIterator<Item: AsRef<str>>) -> Vec<Todo> {
     lines
-        .iter()
+        .into_iter()
         .enumerate()
-        .map(|(index, line)| Todo::parse_line(line, TodoId::new(index as u64)))
+        .map(|(index, line)| Todo::parse_line(line.as_ref(), TodoId::new(index as u64)))
         .collect()
 }
 

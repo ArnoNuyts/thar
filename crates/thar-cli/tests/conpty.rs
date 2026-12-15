@@ -2,7 +2,7 @@
 //!
 //! The Unix suite lives in `tests/pty`; this target drives the same binary
 //! through portable-pty's ConPTY backend and covers the Windows-only input
-//! paths: a paste split across ConPTY delivery gaps, AltGr normalization and
+//! paths: raw UTF-8 pastes, lone releases, AltGr normalization, key rollover and
 //! Shift+Tab in the delete confirmation.
 #![cfg(windows)]
 
@@ -11,6 +11,9 @@
 mod session;
 #[path = "support/mod.rs"]
 mod support;
+
+use std::thread::sleep;
+use std::time::Duration;
 
 use session::{COLS, Session, TIMEOUT};
 use support::TempDir;
@@ -44,18 +47,6 @@ fn char_event(character: char) -> String {
     key_event(0, 0, u32::from(character), 0)
 }
 
-/// The key records a Windows paste delivers for `text`, with `\n` on Enter.
-fn text_events(text: &str) -> String {
-    let mut bytes = String::new();
-    for character in text.chars() {
-        match character {
-            '\n' => bytes.push_str(&key_event(VK_RETURN, SCAN_RETURN, u32::from('\r'), 0)),
-            character => bytes.push_str(&char_event(character)),
-        }
-    }
-    bytes
-}
-
 /// The exact first screen row for a search bar holding `query` at [`COLS`].
 fn search_row(query: &str) -> String {
     let mut row = format!(" / {query}");
@@ -72,7 +63,7 @@ fn a_multiline_paste_with_smart_quotes_is_one_paste() {
     session.wait_todo_text("one");
 
     let paste = "“ab” one\nline two — x\nthird …\n";
-    session.send(text_events(paste).as_bytes());
+    session.send(paste.as_bytes());
 
     for line in ["“ab” one", "line two — x", "third …"] {
         session.wait_todo_text(line);
@@ -90,6 +81,121 @@ fn a_multiline_paste_with_smart_quotes_is_one_paste() {
             "missing pasted line {expected:?}: {saved:?}"
         );
     }
+}
+
+#[test]
+fn a_paste_over_one_kib_keeps_every_line_and_space() {
+    let directory = TempDir::new("conpty-long-paste");
+    let path = directory.write("todo.txt", b"one\n");
+    let mut session = Session::open(&path);
+    session.wait_todo_text("one");
+
+    let lines: Vec<String> = (0..12)
+        .map(|index| format!(
+            "line {index:02} with enough words to pass one kibibyte together and still keep every trailing space intact"
+        ))
+        .collect();
+    let paste = format!("{}\n", lines.join("\n"));
+    assert!(paste.len() > 1024, "paste is {} bytes", paste.len());
+    session.send(paste.as_bytes());
+
+    session.wait_text("Paste Multiple Todos");
+    session.wait_text("Are you sure you want to paste 12 todos?");
+    session.send(key_event(VK_RETURN, SCAN_RETURN, u32::from('\r'), 0).as_bytes());
+    session.wait_no_text("Paste Multiple Todos");
+    session.wait_todo_text("line 11 with enough words");
+
+    session.send(char_event('q').as_bytes());
+    assert_eq!(session.wait_exit(TIMEOUT).exit_code(), 0);
+    let saved = std::fs::read_to_string(&path).expect("read saved file");
+    let saved_lines: Vec<&str> = saved.lines().collect();
+    assert_eq!(saved_lines.len(), lines.len() + 1, "{saved:?}");
+    assert_eq!(saved_lines[0], "one");
+    for line in &lines {
+        assert!(
+            saved_lines.iter().any(|saved| saved.ends_with(line)),
+            "missing complete pasted line {line:?}: {saved:?}"
+        );
+    }
+}
+
+#[test]
+fn an_emoji_before_an_em_dash_keeps_the_dash() {
+    let directory = TempDir::new("conpty-emoji");
+    let path = directory.write("todo.txt", b"one\n");
+    let mut session = Session::open(&path);
+    session.wait_todo_text("one");
+
+    session.send("emoji 😀— done\n".as_bytes());
+    session.wait_todo_text("emoji");
+
+    session.send(char_event('q').as_bytes());
+    assert_eq!(session.wait_exit(TIMEOUT).exit_code(), 0);
+    let saved = std::fs::read_to_string(&path).expect("read saved file");
+    assert!(
+        saved.lines().any(|line| line.ends_with("emoji 😀— done")),
+        "the em dash after the emoji was lost: {saved:?}"
+    );
+}
+
+#[test]
+fn a_tab_inside_a_paste_stays_in_the_todo() {
+    let directory = TempDir::new("conpty-tab");
+    let path = directory.write("todo.txt", b"one\n");
+    let mut session = Session::open(&path);
+    session.wait_todo_text("one");
+
+    session.send("alpha\tbeta gamma\n".as_bytes());
+    session.wait_todo_text("alpha");
+
+    session.send(char_event('q').as_bytes());
+    assert_eq!(session.wait_exit(TIMEOUT).exit_code(), 0);
+    let saved = std::fs::read_to_string(&path).expect("read saved file");
+    assert!(
+        saved
+            .lines()
+            .any(|line| line.ends_with("alpha\tbeta gamma")),
+        "the tab must stay inside the pasted line: {saved:?}"
+    );
+}
+
+#[test]
+fn cafe_rollover_types_each_character_once() {
+    let directory = TempDir::new("conpty-rollover");
+    let path = directory.write("todo.txt", b"one\n");
+    let mut session = Session::open(&path);
+    session.wait_todo_text("one");
+
+    session.send(char_event('n').as_bytes());
+    session.wait_text("Create new todo");
+    session.send(char_event('c').as_bytes());
+    session.send(char_event('a').as_bytes());
+
+    // Press f, let its drain time out, press the accented key, then release
+    // both in the opposite order: the old drain-and-retain path duplicated é.
+    session.send(win32_key(0, 0, u32::from('f'), true, 0).as_bytes());
+    sleep(Duration::from_millis(40));
+    session.send(win32_key(0, 0, u32::from('é'), true, 0).as_bytes());
+    sleep(Duration::from_millis(40));
+    session.send(win32_key(0, 0, u32::from('f'), false, 0).as_bytes());
+    session.send(win32_key(0, 0, u32::from('é'), false, 0).as_bytes());
+
+    session.wait_text("» café");
+    session.send(key_event(VK_RETURN, SCAN_RETURN, u32::from('\r'), 0).as_bytes());
+    session.wait_no_text("Create new todo");
+    session.wait_todo_text("café");
+
+    session.send(char_event('q').as_bytes());
+    assert_eq!(session.wait_exit(TIMEOUT).exit_code(), 0);
+    let saved = std::fs::read_to_string(&path).expect("read saved file");
+    assert!(
+        !saved.contains("caféé"),
+        "the accented key was doubled: {saved:?}"
+    );
+    assert!(
+        saved.lines().any(|line| line.ends_with("café")),
+        "missing typed todo: {saved:?}"
+    );
 }
 
 #[test]

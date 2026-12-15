@@ -127,8 +127,9 @@ pub(crate) fn render(
     }
 
     let count = labels.len();
-    let left = rect.body.x.saturating_add(1);
-    let width = rect.body.width.saturating_sub(2);
+    let content = rect.content();
+    let left = content.x;
+    let width = content.width;
 
     for (index, label) in labels.iter().enumerate() {
         let active = selected == index || hovered == Some(index);
@@ -198,8 +199,9 @@ pub(crate) fn hit(rect: ModalRect, row: u16, count: usize, mouse: MouseInput) ->
     if count == 0 || geometry::body_row(rect, mouse) != Some(row) {
         return None;
     }
-    let column = geometry::body_column(rect, mouse)?.saturating_sub(1);
-    Some(slot(column, rect.body.width.saturating_sub(2), count))
+    let content = rect.content();
+    let column = mouse.x.checked_sub(content.x)?;
+    (column < content.width).then(|| slot(column, content.width, count))
 }
 
 #[cfg(test)]
@@ -210,17 +212,9 @@ mod tests {
 
     use super::hit;
     use crate::event::{MouseInput, MouseKind};
-    use crate::modal::geometry::{self, ModalRect, ModalWidth};
+    use crate::modal::confirm::{ConfirmModal, ConfirmRequest};
+    use crate::modal::geometry::{self, ModalRect};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
-    fn mouse(kind: MouseKind, x: u16, y: u16) -> MouseInput {
-        MouseInput {
-            kind,
-            x,
-            y,
-            shift: false,
-        }
-    }
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -250,10 +244,10 @@ mod tests {
                     rect,
                     row,
                     count,
-                    mouse(
+                    MouseInput::at(
                         MouseKind::Move,
-                        rect.body.x + 2 + column,
-                        rect.body.y + row + 1
+                        rect.content().x + column,
+                        rect.body.y + row
                     )
                 ),
                 Some(expected),
@@ -266,10 +260,18 @@ mod tests {
             body: Rect::new(2, 0, 76, 3),
         };
         let row = 1;
-        let y = rect.body.y + row + 1;
-        assert_eq!(hit(rect, row, 2, mouse(MouseKind::Move, 1, y)), None);
+        let y = rect.body.y + row;
         assert_eq!(
-            hit(rect, row + 1, 2, mouse(MouseKind::Move, rect.body.x + 1, y)),
+            hit(rect, row, 2, MouseInput::at(MouseKind::Move, 0, y)),
+            None
+        );
+        assert_eq!(
+            hit(
+                rect,
+                row + 1,
+                2,
+                MouseInput::at(MouseKind::Move, rect.body.x, y)
+            ),
             None
         );
     }
@@ -292,7 +294,8 @@ mod tests {
 
     #[test]
     fn the_active_label_is_bracketed_and_bold() {
-        let rect = geometry::resolve(Rect::new(0, 0, 80, 24), ModalWidth::Percent(50), 5);
+        let modal = ConfirmModal::new(ConfirmRequest::archive(), 80);
+        let rect = geometry::for_modal(Rect::new(0, 0, 80, 24), &modal);
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
         terminal
             .draw(|frame| {
