@@ -47,8 +47,8 @@ impl core::fmt::Display for LoadError {
                 "Invalid {name}: expected a positive integer. \
                  Fix the environment variable or unset it to use the default."
             ),
-            Self::Io(error) => write!(formatter, "Cannot read the todo file: {error}"),
-            Self::Create(error) => write!(formatter, "Cannot create the todo file: {error}"),
+            Self::Io(_) => write!(formatter, "Cannot read the todo file"),
+            Self::Create(_) => write!(formatter, "Cannot create the todo file"),
         }
     }
 }
@@ -56,7 +56,7 @@ impl core::fmt::Display for LoadError {
 impl std::error::Error for LoadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Validation(error) => Some(error),
+            Self::Validation(error) => error.source(),
             Self::InvalidLimit(_) => None,
             Self::Io(error) | Self::Create(error) => Some(error),
         }
@@ -67,6 +67,18 @@ impl From<CoreError> for LoadError {
     fn from(error: CoreError) -> Self {
         Self::Validation(error)
     }
+}
+
+/// Format an error with its source chain separated by `: `.
+pub(crate) fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    message
 }
 
 /// A loaded file and the exact bytes it came from.
@@ -115,7 +127,7 @@ pub fn load_with_limits(path: &Path, limits: &ReadLimits) -> Result<LoadedFile, 
 ///
 /// Returns [`LoadError::Io`] for a read failure and [`LoadError::Validation`]
 /// when the file is larger than `limits.max_file_bytes`.
-pub fn read_bytes(path: &Path, limits: &ReadLimits) -> Result<Vec<u8>, LoadError> {
+pub(crate) fn read_bytes(path: &Path, limits: &ReadLimits) -> Result<Vec<u8>, LoadError> {
     let mut file = File::open(path).map_err(LoadError::Io)?;
 
     // Read one byte past the limit instead of trusting `metadata().len()`: a
@@ -158,7 +170,7 @@ pub fn read_bytes(path: &Path, limits: &ReadLimits) -> Result<Vec<u8>, LoadError
 /// # Errors
 ///
 /// Returns [`LoadError::Validation`] for a byte/line/character limit violation.
-pub fn parse_bytes(bytes: &[u8], limits: &ReadLimits) -> Result<Vec<Todo>, LoadError> {
+pub(crate) fn parse_bytes(bytes: &[u8], limits: &ReadLimits) -> Result<Vec<Todo>, LoadError> {
     let text = String::from_utf8_lossy(bytes);
     validate_file_bytes(text.len() as u64, limits)?;
     Ok(parse_file(&text, limits)?)
@@ -255,15 +267,25 @@ mod tests {
             line_count: 2,
             max_read_todos: 1,
         });
-        assert!(validation.source().is_some());
+        assert!(validation.source().is_none());
+        assert_eq!(
+            validation.to_string(),
+            CoreError::TooManyLines {
+                line_count: 2,
+                max_read_todos: 1,
+            }
+            .to_string()
+        );
 
         let io_error = LoadError::Io(io::Error::other("read failed"));
+        assert_eq!(io_error.to_string(), "Cannot read the todo file");
         assert_eq!(
             io_error.source().expect("io source").to_string(),
             "read failed"
         );
 
         let create_error = LoadError::Create(io::Error::other("create failed"));
+        assert_eq!(create_error.to_string(), "Cannot create the todo file");
         assert_eq!(
             create_error.source().expect("create source").to_string(),
             "create failed"

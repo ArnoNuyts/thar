@@ -17,16 +17,17 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Stdout};
+use std::ops::ControlFlow;
 use std::panic;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::crossterm::cursor::Show;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, MouseButton, MouseEventKind,
+    Event, KeyModifiers, MouseButton, MouseEventKind,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
@@ -40,7 +41,7 @@ use thar_tui::{App, Effect, view};
 use crate::clipboard::{copy, paste};
 use crate::sync::FileSync;
 #[cfg(windows)]
-use crate::win_input::{CrosstermSource, WinInput};
+use crate::win_input::WinInput;
 
 /// Poll timeout used only when the host clock cannot produce a midnight.
 const CLOCK_FALLBACK: Duration = Duration::from_secs(60);
@@ -58,6 +59,35 @@ const PANIC_ENV: &str = "THAR_TUI_PANIC";
 /// A panic hook owned by the session so it can be restored after the TUI exits.
 type PanicHook = Arc<dyn Fn(&panic::PanicHookInfo<'_>) + Send + Sync>;
 
+/// Event and clock source for the event loop and paste draining.
+pub(crate) trait EventSource {
+    /// Wait up to `timeout` for an event, advancing the clock by what passed.
+    fn poll(&mut self, timeout: Duration) -> io::Result<bool>;
+
+    /// Read the event announced by [`EventSource::poll`].
+    fn read(&mut self) -> io::Result<Event>;
+
+    /// The current instant on this source's clock.
+    fn now(&self) -> Instant;
+}
+
+/// The real crossterm source.
+pub(crate) struct CrosstermSource;
+
+impl EventSource for CrosstermSource {
+    fn poll(&mut self, timeout: Duration) -> io::Result<bool> {
+        event::poll(timeout)
+    }
+
+    fn read(&mut self) -> io::Result<Event> {
+        event::read()
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
 /// Today's local calendar day.
 ///
 /// The session needs only `YYYY-MM-DD`, so the date is taken from the host's
@@ -65,7 +95,7 @@ type PanicHook = Arc<dyn Fn(&panic::PanicHookInfo<'_>) + Send + Sync>;
 /// epoch only if the local zone reports an out-of-range year, which a correct
 /// host clock cannot do.
 #[must_use]
-pub fn today_local() -> TodoDate {
+pub(crate) fn today_local() -> TodoDate {
     let date = jiff::Zoned::now().date();
     let year = u16::try_from(date.year()).unwrap_or(1970);
     let month = u8::try_from(date.month()).unwrap_or(1);
@@ -140,7 +170,7 @@ impl Input {
 }
 
 /// A live terminal session; dropping it restores the terminal.
-pub struct TerminalSession {
+struct TerminalSession {
     terminal: Terminal<CrosstermBackend<Stdout>>,
     previous_hook: Option<PanicHook>,
 }
@@ -148,17 +178,7 @@ pub struct TerminalSession {
 impl TerminalSession {
     /// Enter raw mode, the alternate screen, mouse capture, and bracketed
     /// paste, and install a restore-on-panic hook.
-    ///
-    /// # Errors
-    ///
-    /// Propagates terminal setup failures. A partially enabled session is
-    /// restored before the error is returned.
-    ///
-    /// # Panics
-    ///
-    /// Panics only when the test-only `THAR_TUI_PANIC=1` trigger is set; the
-    /// panic hook restores the terminal before the previous hook runs.
-    pub fn start() -> io::Result<Self> {
+    fn start() -> io::Result<Self> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
         if let Err(error) = execute!(
@@ -208,70 +228,8 @@ impl TerminalSession {
     }
 
     /// Run the event loop until the app quits, saving through `sync`.
-    ///
-    /// # Errors
-    ///
-    /// Propagates draw, event-read, and size failures.
-    pub fn run(&mut self, app: &mut App, mut sync: FileSync) -> io::Result<()> {
-        let mut input = Input::new();
-        let mut pending: VecDeque<(Event, Instant)> = VecDeque::new();
-
-        loop {
-            let size = self.terminal.size()?;
-            app.resize(size.width, size.height);
-
-            let now = Instant::now();
-            app.expire_toast(now);
-            if app.save_due(now) {
-                sync.flush(app, now);
-            }
-            self.terminal.draw(|frame| view::render(frame, app))?;
-
-            if app.should_quit() {
-                return sync.finish(app, now);
-            }
-
-            // The search cursor is painted as an inverse cell by the view, so
-            // the terminal's own cursor stays hidden on every frame.
-            self.terminal.hide_cursor()?;
-
-            let timeout = if pending.is_empty() {
-                next_poll_timeout(app, Instant::now(), &sync)
-            } else {
-                Duration::ZERO
-            };
-            if event::poll(timeout)? {
-                let event = event::read()?;
-                // Timestamp the event after the read: `poll` may have waited
-                // most of the timeout, and an early stamp would misjudge
-                // double clicks, the save debounce and toast expiry. The
-                // earlier `now` stays the frame clock for draw and timers.
-                let event_now = Instant::now();
-                pending.extend(input.events(event, event_now)?);
-            }
-
-            let event_at = pending.pop_front().map(|(event, at)| {
-                dispatch_event(app, event, at);
-                at
-            });
-
-            // Apply the effects queued by this event before the reload: an
-            // effect was gated by the app state when the key was handled, and
-            // a reload first could flip the session into save-blocked recovery
-            // between the queue and the host step (for example, archiving to
-            // `done.txt` after the file became unreadable).
-            process_effects(app, event_at.unwrap_or(now));
-
-            // After every event or timeout: reload an externally edited file.
-            // A reload that lands while a save is pending drops the in-memory
-            // edit (the external file wins) because `App::reloaded` clears the
-            // pending save, which is the Ink hook's `onLoad` behaviour.
-            sync.apply(app, Instant::now());
-
-            // A timeout at (or past) midnight lands here and re-derives the
-            // local day, rebuilding overdue/threshold verdicts exactly once.
-            app.set_today(today_local());
-        }
+    fn run(&mut self, app: &mut App, sync: FileSync) -> io::Result<()> {
+        run_loop(&mut self.terminal, app, sync, &mut CrosstermSource)
     }
 }
 
@@ -290,12 +248,96 @@ impl Drop for TerminalSession {
     }
 }
 
+fn run_loop<B, S>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    mut sync: FileSync,
+    source: &mut S,
+) -> io::Result<()>
+where
+    B: Backend,
+    B::Error: std::error::Error + Send + Sync + 'static,
+    S: EventSource,
+{
+    let mut input = Input::new();
+    let mut pending = VecDeque::new();
+    loop {
+        if run_pass(terminal, app, &mut sync, &mut input, &mut pending, source)?.is_break() {
+            return Ok(());
+        }
+    }
+}
+
+fn run_pass<B, S>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    sync: &mut FileSync,
+    input: &mut Input,
+    pending: &mut VecDeque<(Event, Instant)>,
+    source: &mut S,
+) -> io::Result<ControlFlow<()>>
+where
+    B: Backend,
+    B::Error: std::error::Error + Send + Sync + 'static,
+    S: EventSource,
+{
+    let size = terminal.size().map_err(io::Error::other)?;
+    app.resize(size.width, size.height);
+
+    let now = source.now();
+    app.expire_toast(now);
+    if app.save_due(now) {
+        sync.flush(app, now);
+    }
+    terminal
+        .draw(|frame| view::render(frame, app))
+        .map_err(io::Error::other)?;
+
+    if app.should_quit() {
+        sync.finish(app, now)?;
+        return Ok(ControlFlow::Break(()));
+    }
+
+    // The search cursor is painted as an inverse cell by the view, so the
+    // terminal's own cursor stays hidden on every frame.
+    terminal.hide_cursor().map_err(io::Error::other)?;
+
+    if pending.is_empty() && source.poll(next_poll_timeout(app, source.now(), sync))? {
+        let event = source.read()?;
+        // Timestamp the event after the read: `poll` may have waited most of
+        // the timeout, and an early stamp would misjudge double clicks, the
+        // save debounce and toast expiry. The earlier `now` stays the frame
+        // clock for draw and timers.
+        let event_now = source.now();
+        pending.extend(input.events(event, event_now)?);
+    }
+
+    let event_at = pending.pop_front().map(|(event, at)| {
+        dispatch_event(app, event, at);
+        at
+    });
+
+    // Apply the effects queued by this event before the reload: an effect was
+    // gated by the app state when the key was handled, and a reload first
+    // could flip the session into save-blocked recovery between the queue and
+    // the host step (for example, archiving to `done.txt` after the file
+    // became unreadable).
+    process_effects(app, event_at.unwrap_or(now));
+
+    // After every event or timeout: reload an externally edited file. A reload
+    // that lands while a save is pending drops the in-memory edit (the
+    // external file wins) because `App::reloaded` clears the pending save,
+    // which is the Ink hook's `onLoad` behaviour.
+    sync.apply(app, source.now());
+
+    // A timeout at (or past) midnight lands here and re-derives the local day,
+    // rebuilding overdue/threshold verdicts exactly once.
+    app.set_today(today_local());
+    Ok(ControlFlow::Continue(()))
+}
+
 /// Enter the TUI, run it until quit, and restore the terminal.
-///
-/// # Errors
-///
-/// Propagates terminal setup and draw errors.
-pub fn run_tui(app: &mut App, sync: FileSync) -> io::Result<()> {
+pub(crate) fn run_tui(app: &mut App, sync: FileSync) -> io::Result<()> {
     let mut session = TerminalSession::start()?;
     session.run(app, sync)
 }
@@ -308,8 +350,12 @@ fn process_effects(app: &mut App, now: Instant) {
     for effect in app.take_effects() {
         match effect {
             Effect::Archive(todos) => archive(app, todos, now),
-            Effect::Copy { text, count } => copy_to_clipboard(app, &text, count, now),
-            Effect::Paste => paste_from_clipboard(app, now),
+            Effect::Copy { text, count } => {
+                app.copy_finished(count, copy(&text).map_err(|error| error.to_string()), now);
+            }
+            Effect::Paste => {
+                app.paste_finished(paste().map_err(|error| error.to_string()), now);
+            }
         }
     }
 }
@@ -326,17 +372,6 @@ fn archive(app: &mut App, todos: Vec<thar_core::Todo>, now: Instant) {
     app.archive_finished(&ids, result, now);
 }
 
-/// Copy `text` to the clipboard and report the outcome; the app owns the toast.
-fn copy_to_clipboard(app: &mut App, text: &str, count: usize, now: Instant) {
-    app.copy_finished(count, copy(text).map_err(|error| error.to_string()), now);
-}
-
-/// Read the clipboard and report the outcome; the app owns the paste policy and
-/// the failure toast.
-fn paste_from_clipboard(app: &mut App, now: Instant) {
-    app.paste_finished(paste().map_err(|error| error.to_string()), now);
-}
-
 fn mouse_kind(kind: MouseEventKind) -> Option<MouseKind> {
     match kind {
         MouseEventKind::ScrollUp => Some(MouseKind::WheelUp),
@@ -348,7 +383,7 @@ fn mouse_kind(kind: MouseEventKind) -> Option<MouseKind> {
 }
 
 /// Apply one event to the app.
-pub(crate) fn dispatch_event(app: &mut App, event: Event, now: Instant) {
+fn dispatch_event(app: &mut App, event: Event, now: Instant) {
     match event {
         Event::Key(key) => input::handle_key(app, key, now),
         Event::Mouse(mouse) => {
@@ -357,9 +392,7 @@ pub(crate) fn dispatch_event(app: &mut App, event: Event, now: Instant) {
                     kind,
                     x: mouse.column,
                     y: mouse.row,
-                    shift: mouse
-                        .modifiers
-                        .contains(ratatui::crossterm::event::KeyModifiers::SHIFT),
+                    shift: mouse.modifiers.contains(KeyModifiers::SHIFT),
                 };
                 input::handle_mouse_event(app, input, now);
             }
@@ -374,12 +407,14 @@ pub(crate) fn dispatch_event(app: &mut App, event: Event, now: Instant) {
 
 #[cfg(test)]
 mod tests {
-    use super::{dispatch_event, process_effects, until_next_local_midnight};
+    use super::{Input, dispatch_event, run_pass, until_next_local_midnight};
     use crate::sync::FileSync;
-    use crate::win_input::{EventSource, WinInput};
+    use crate::win_input::{FakeSource, WinInput};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
     use std::collections::VecDeque;
-    use std::io;
+    use std::ops::ControlFlow;
     use std::path::PathBuf;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
     use thar_core::{ReadLimits, TodoDate, todos_from_lines};
@@ -395,52 +430,6 @@ mod tests {
             kind: KeyEventKind::Release,
             ..KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE)
         })
-    }
-
-    struct ScriptedSource {
-        now: Instant,
-        queued: VecDeque<(Instant, Event)>,
-    }
-
-    impl ScriptedSource {
-        fn with_gaps(start: Instant, gaps: &[(Duration, Event)]) -> Self {
-            let mut at = start;
-            let queued = gaps
-                .iter()
-                .map(|(gap, event)| {
-                    at += *gap;
-                    (at, event.clone())
-                })
-                .collect();
-            Self { now: start, queued }
-        }
-    }
-
-    impl EventSource for ScriptedSource {
-        fn poll(&mut self, timeout: Duration) -> io::Result<bool> {
-            let deadline = self.now + timeout;
-            match self.queued.front() {
-                Some((at, _)) if *at <= deadline => {
-                    self.now = self.now.max(*at);
-                    Ok(true)
-                }
-                _ => {
-                    self.now = deadline;
-                    Ok(false)
-                }
-            }
-        }
-
-        fn read(&mut self) -> io::Result<Event> {
-            self.queued
-                .pop_front()
-                .map(|(_, event)| event)
-                .ok_or_else(|| io::Error::other("empty scripted source"))
-        }
-
-        fn now(&self) -> Instant {
-            self.now
-        }
     }
 
     fn temp_path(label: &str) -> PathBuf {
@@ -472,10 +461,11 @@ mod tests {
     #[test]
     fn quit_wins_over_later_keys_in_one_drain() {
         let start = Instant::now();
-        let source = ScriptedSource::with_gaps(start, &[(Duration::from_millis(10), key(' '))]);
+        let source = FakeSource::with_gaps(start, &[(Duration::from_millis(10), key(' '))]);
         let mut input = WinInput::new(source);
         let events = input.events(key('q'), start).expect("events");
         assert_eq!(events.len(), 2);
+        let mut pending: VecDeque<_> = events.into();
 
         let path = temp_path("quit");
         std::fs::write(&path, b"one\n").expect("seed");
@@ -491,15 +481,32 @@ mod tests {
             BackupPolicy::None,
             start,
         );
-        for (event, at) in events {
-            dispatch_event(&mut app, event, at);
-            process_effects(&mut app, at);
-            sync.apply(&mut app, at);
-            if app.should_quit() {
-                sync.finish(&mut app, at).expect("finish");
-                break;
-            }
-        }
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
+        let mut loop_input = Input::new();
+        let mut source = FakeSource::with_gaps(start, &[]);
+
+        let first = run_pass(
+            &mut terminal,
+            &mut app,
+            &mut sync,
+            &mut loop_input,
+            &mut pending,
+            &mut source,
+        )
+        .expect("first pass");
+        assert_eq!(first, ControlFlow::Continue(()));
+        assert!(app.should_quit());
+        let second = run_pass(
+            &mut terminal,
+            &mut app,
+            &mut sync,
+            &mut loop_input,
+            &mut pending,
+            &mut source,
+        )
+        .expect("second pass");
+        assert_eq!(second, ControlFlow::Break(()));
+        assert_eq!(pending.len(), 1, "the later key must stay undispatched");
         assert!(!app.is_dirty());
         assert!(!app.todos()[0].is_done());
         assert_eq!(std::fs::read(&path).expect("read"), b"one\n");
@@ -510,7 +517,7 @@ mod tests {
     fn the_windows_pipeline_pastes_a_burst_in_the_list() {
         let start = Instant::now();
         let mut app = App::fixture(["one"]);
-        let source = ScriptedSource::with_gaps(
+        let source = FakeSource::with_gaps(
             start,
             &[
                 (Duration::from_millis(1), release('h')),

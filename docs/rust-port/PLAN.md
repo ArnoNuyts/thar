@@ -703,7 +703,7 @@ revert.
   no WASM). `npm run build` still works without Rust; a source checkout without
   `pkg/` falls back to TypeScript with one debug line. Only packing/publishing
   needs the Rust toolchain.
-- **Tarball.** `npm pack` on this checkpoint is **107 943 bytes** (12 files),
+- **Tarball.** `npm pack` at the CP5 checkpoint is **107 943 bytes** (12 files),
   up **41 679 bytes** from the 66 264-byte TypeScript-only tarball:
   `thar_wasm_bg.wasm` 84 632 bytes, `thar_wasm.js` 11 571, the two `.d.ts`
   files and the nested `pkg/package.json` + `LICENSE`. The GIF is not shipped.
@@ -734,8 +734,8 @@ revert.
     records / 3 931 057 bytes, 0 diffs, 4 mutations caught.
   - `cargo fmt --check`, `cargo clippy --locked -D warnings`, `cargo test
     --locked --workspace --all-features` green.
-  - WASM **84 632 bytes raw / 37 292 bytes gzip** after wasm-opt (budget
-    250 KB / 100 KB).
+  - WASM **84 915 bytes raw / 37 040 bytes gzip** after wasm-opt with
+    `gzip -9 -n` (budget 250 KB / 100 KB).
   - `npm run check`, `npm test` and `npm run doctor -- --scope changed`
     (score 100) green; `npm run build` green with and without `pkg/`.
   - Default-mode proof from the packed build: a probe package wrapping the real
@@ -1190,12 +1190,14 @@ Jobs:
   macos-26 arm64), whose hosted pool is capacity-constrained and drops queued
   jobs at the timeout; macOS 15 still exercises Darwin's PTY layer.
   `portable-pty` and `vt100` are dev-dependencies only.
-- **windows** (windows-latest): `cargo test --locked -p thar-cli --tests` (the
-  ConPTY, startup, loader, write-safety and CLI integration suites plus the
-  `thar-cli` lib unit tests; the Unix PTY target is `#![cfg(unix)]` and
-  therefore empty on Windows) and `cargo test --locked --workspace --lib
-  --exclude thar-cli` (the other workspace unit tests, since `thar-cli`'s lib
-  tests already run with its `--tests` target).
+- **windows** (windows-latest): `cargo clippy --locked -p thar-cli
+  --all-targets -- -D warnings` (the Windows-only input and clipboard paths),
+  then `cargo test --locked -p thar-cli --tests` (the ConPTY, startup, loader,
+  write-safety and CLI integration suites plus the `thar-cli` lib unit tests;
+  the Unix PTY target is `#![cfg(unix)]` and therefore empty on Windows) and
+  `cargo test --locked --workspace --lib --exclude thar-cli` (the other
+  workspace unit tests, since `thar-cli`'s lib tests already run with its
+  `--tests` target).
 - **wasm** (ubuntu):
   - installs Rust 1.99.1 + `wasm32-unknown-unknown` (`dtolnay/rust-toolchain`);
   - caches with `Swatinem/rust-cache@v2` (key `wasm`);
@@ -1247,24 +1249,9 @@ tightens the constants and the README together. After CP3b2b it is 81 831 /
 35 986, after CP4's write surface 84 189 / 37 190, and after CP3b2c's parse
 surface 84 632 / 37 292.
 
-Profile-flag effect, measured once in Rust run 49362973426 on `ead55f9` from
-the `thar-wasm` artifact's `wasm-size-compare.txt` (recorded here instead of
-re-run on every CI build): wasm-bindgen with `--no-opt` produced 135 414 bytes
-raw; `wasm-opt -O` produced 84 945 bytes raw; the custom profile flags also
-produced 84 945 bytes raw; and the built package was 84 945 bytes with
-`package_matches_profile_flags=yes`. The gzip figures from that run used
-`gzip -9 -c <file>`, which stores the input filename and mtime in the header,
-so their 25-byte spread (37 250, 37 253, 37 261) was metadata rather than
-module content. Re-measured locally on `ead55f9` with deterministic
-`gzip -9 -n -c` (stdin/stdout, binaryen 130): `--no-opt` is 135 414 raw /
-43 094 gzip; plain `-O` is 84 915 / 37 040; and the custom flags are
-byte-identical at 84 915 / 37 040. The raw sizes are identical, so the custom
-flags give no gain over plain `-O`; binaryen 117 and 130 both accept the module
-without explicit feature enables (with 117, plain `-O` is even smaller:
-84 963 / 37 235 vs 85 089 / 37 415). The custom flags were therefore dropped
-from `crates/thar-wasm/Cargo.toml` in favour of wasm-pack's default `-O`.
-Relative to `--no-opt`, the optimized output saves 50 499 bytes raw / 6 054
-bytes gzip locally.
+The custom profile flags gave byte-identical output to plain `-O`, so they
+were dropped from `crates/thar-wasm/Cargo.toml`. Deterministic `gzip -9 -n`
+figures: `--no-opt` 135 414 raw / 43 094 gzip; `-O` 84 915 / 37 040.
 
 ### 9.2 Add in later phases
 
