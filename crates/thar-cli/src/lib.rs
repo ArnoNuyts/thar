@@ -16,11 +16,11 @@
 //! matching the TypeScript `InvalidLimitError`; it never silently falls back to
 //! a default.
 
-pub mod cli;
-pub mod clipboard;
+mod cli;
+mod clipboard;
 pub mod file;
 pub mod sync;
-pub mod terminal;
+mod terminal;
 #[cfg(any(windows, test))]
 mod win_input;
 
@@ -28,7 +28,7 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 use cli::{CliCommand, format_usage, parse_cli_args};
-use file::{LoadedFile, get_read_limits, load_with_limits};
+use file::{LoadedFile, error_chain, get_read_limits, load_with_limits};
 use terminal::{run_tui, today_local};
 
 /// Version printed by `thar-rs --version`.
@@ -83,7 +83,7 @@ fn run_editor(file: std::path::PathBuf, backup: thar_store::BackupPolicy) -> Exi
     let limits = match get_read_limits() {
         Ok(limits) => limits,
         Err(error) => {
-            eprintln!("thar-rs: {error}");
+            eprintln!("thar-rs: {}", error_chain(&error));
             return ExitCode::from(2);
         }
     };
@@ -93,7 +93,7 @@ fn run_editor(file: std::path::PathBuf, backup: thar_store::BackupPolicy) -> Exi
         Err(error) => {
             // Every remaining load failure is exit 1; the environment check
             // above already handled the InvalidLimit usage error.
-            eprintln!("thar-rs: {error}");
+            eprintln!("thar-rs: {}", error_chain(&error));
             return ExitCode::from(1);
         }
     };
@@ -113,5 +113,31 @@ fn run_editor(file: std::path::PathBuf, backup: thar_store::BackupPolicy) -> Exi
             eprintln!("thar-rs: {error}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+    use std::io;
+
+    use thar_core::CoreError;
+
+    use crate::file::{LoadError, error_chain};
+
+    #[test]
+    fn load_error_chain_prints_each_cause_once() {
+        let io_error = LoadError::Io(io::Error::other("read failed"));
+        assert_eq!(
+            error_chain(&io_error),
+            "Cannot read the todo file: read failed"
+        );
+
+        let validation = LoadError::Validation(CoreError::TooManyLines {
+            line_count: 2,
+            max_read_todos: 1,
+        });
+        assert_eq!(error_chain(&validation), validation.to_string());
+        assert!(validation.source().is_none());
     }
 }

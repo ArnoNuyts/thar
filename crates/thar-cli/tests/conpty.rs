@@ -13,6 +13,8 @@ mod session;
 mod support;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -51,7 +53,7 @@ fn char_event(character: char) -> String {
 fn open_with(contents: &str) -> (TempDir, PathBuf, Session) {
     let directory = TempDir::new("conpty");
     let path = directory.write("todo.txt", contents.as_bytes());
-    let mut session = Session::open(&path);
+    let session = Session::open(&path);
     session.wait_todo_text("one");
     (directory, path, session)
 }
@@ -62,12 +64,61 @@ fn quit_and_read(session: &mut Session, path: &Path) -> String {
     std::fs::read_to_string(path).expect("read saved file")
 }
 
+/// Two busy threads that slow ConPTY reads while a paste arrives.
+struct LoadGuard {
+    stop: Arc<AtomicBool>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl LoadGuard {
+    fn start() -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let threads = (0..2)
+            .map(|_| {
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    let mut value = 1u64;
+                    while !stop.load(Ordering::Relaxed) {
+                        value = value.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        std::hint::black_box(value);
+                    }
+                })
+            })
+            .collect();
+        Self { stop, threads }
+    }
+}
+
+impl Drop for LoadGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
 /// The exact first screen row for a search bar holding `query` at [`COLS`].
 fn search_row(query: &str) -> String {
     let mut row = format!(" / {query}");
     row.push_str(&" ".repeat(usize::from(COLS) - 3 - row.len()));
     row.push_str(" / ");
     row
+}
+
+#[test]
+fn quit_wins_over_a_space_in_the_same_write() {
+    let (_directory, path, mut session) = open_with("one\n");
+
+    let mut input = char_event('q');
+    input.push_str(&char_event(' '));
+    session.send(input.as_bytes());
+
+    assert_eq!(session.wait_exit(TIMEOUT).exit_code(), 0);
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("read saved file"),
+        "one\n"
+    );
 }
 
 #[test]
@@ -96,6 +147,7 @@ fn a_multiline_paste_with_smart_quotes_is_one_paste() {
 #[test]
 fn a_paste_over_one_kib_keeps_every_line_and_space() {
     let (_directory, path, mut session) = open_with("one\n");
+    let _load = LoadGuard::start();
 
     let lines: Vec<String> = (0..12)
         .map(|index| format!(
@@ -164,7 +216,7 @@ fn cafe_rollover_types_each_character_once() {
     session.send(char_event('a').as_bytes());
 
     // Press f, let its drain time out, press the accented key, then release
-    // both in the opposite order: the old drain-and-retain path duplicated é.
+    // both in the opposite order.
     session.send(win32_key(0, 0, u32::from('f'), true, 0).as_bytes());
     sleep(Duration::from_millis(40));
     session.send(win32_key(0, 0, u32::from('é'), true, 0).as_bytes());

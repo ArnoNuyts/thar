@@ -296,16 +296,12 @@ fn left_click(app: &mut App, mouse: MouseInput, now: Instant) -> Option<Command>
             });
     }
 
-    let Some(relative) = layout.row_at(mouse.y) else {
-        app.set_last_click(record);
-        return None;
-    };
-    let row = app.offset() + relative;
-    let Some(entry) = app.rows().get(row) else {
-        app.set_last_click(record);
-        return None;
-    };
-    let Some(id) = app.row_todo_id(entry) else {
+    let Some((row, id)) = layout.row_at(mouse.y).and_then(|relative| {
+        let row = app.offset() + relative;
+        let entry = app.rows().get(row)?;
+        let id = app.row_todo_id(entry)?;
+        Some((row, id))
+    }) else {
         app.set_last_click(record);
         return None;
     };
