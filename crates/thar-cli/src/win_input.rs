@@ -249,8 +249,19 @@ fn coalesce(records: impl IntoIterator<Item = (Decoded, Instant)>) -> Vec<(Event
             Decoded::Press {
                 event: Event::Key(key),
                 press,
-            } if let Some(character) = burst_char(key) => {
-                if paste_like(&records, index, *press, key) {
+            } => {
+                if let Some(character) = burst_char(key) {
+                    if paste_like(&records, index, *press, key) {
+                        run.push((*key, character, *at));
+                    } else {
+                        flush_key(&mut run, &mut held, &mut coalesced, Event::Key(*key), *at);
+                    }
+                } else {
+                    flush_key(&mut run, &mut held, &mut coalesced, Event::Key(*key), *at);
+                }
+            }
+            Decoded::Event(Event::Key(key)) => {
+                if let Some(character) = burst_char(key) {
                     run.push((*key, character, *at));
                 } else {
                     flush_key(&mut run, &mut held, &mut coalesced, Event::Key(*key), *at);
@@ -909,6 +920,29 @@ mod tests {
                 .map(|(event, _)| event)
                 .collect::<Vec<_>>(),
             [Event::Paste("aqb".to_owned()), key('x')]
+        );
+    }
+
+    #[test]
+    fn a_promoted_release_character_joins_a_paste() {
+        let start = Instant::now();
+        let source = FakeSource::with_gaps(
+            start,
+            &[
+                (Duration::from_millis(1), r('a')),
+                (Duration::from_millis(1), r('€')),
+                (Duration::from_millis(1), key('b')),
+                (Duration::from_millis(1), r('b')),
+            ],
+        );
+        let mut input = WinInput::new(source);
+        let events = input.events(key('a'), start).expect("events");
+        assert_eq!(
+            events
+                .into_iter()
+                .map(|(event, _)| event)
+                .collect::<Vec<_>>(),
+            [Event::Paste("a€b".to_owned())]
         );
     }
 
