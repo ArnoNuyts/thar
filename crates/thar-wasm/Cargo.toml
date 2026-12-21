@@ -20,9 +20,5 @@ wasm-bindgen.workspace = true
 [dev-dependencies]
 serde_json = "1.0"
 
-# wasm-pack 0.15.1 runs `wasm-opt -O` for a custom profile against whichever
-# optimizer is on `PATH` or its cached fallback; the workspace `wasm` profile
-# carries the size settings.
-
 [lints]
 workspace = true

@@ -615,7 +615,7 @@ impl App {
         let message = bounded_message(&message.into());
         self.load_error = Some(message.clone());
         self.save = SaveState::Clean;
-        self.push_error_toast("", &message, now);
+        self.push_toast_at(message, now);
     }
 
     /// Current terminal size and rows.
@@ -882,7 +882,7 @@ impl App {
         crate::nav::rebuild(self);
     }
 
-    /// Show a bounded toast now, for tests.
+    /// Show a toast now, for tests.
     #[cfg(test)]
     pub fn push_toast(&mut self, message: impl Into<String>) {
         self.push_toast_at(message, Instant::now());
@@ -893,7 +893,7 @@ impl App {
         self.push_toast_at(bounded_message(&format!("{prefix}{error}")), now);
     }
 
-    /// Show a toast with an explicit clock, for deterministic tests.
+    /// Show a toast with an explicit clock.
     pub(crate) fn push_toast_at(&mut self, message: impl Into<String>, now: Instant) {
         self.toast = Some(Toast {
             message: message.into(),
@@ -1312,7 +1312,7 @@ impl App {
                     1 => "Todo copied".to_owned(),
                     count => format!("{count} todos copied"),
                 };
-                self.push_toast_at(bounded_message(&message), now);
+                self.push_toast_at(message, now);
             }
             Err(error) => self.push_error_toast("Copy failed: ", error, now),
         }
@@ -1379,14 +1379,23 @@ impl App {
     /// The toast is shown once per distinct message; a retrying save on the
     /// same error does not spam the action bar.
     pub fn mark_save_failed(&mut self, now: Instant, message: impl Into<String>) {
-        let message = bounded_message(&message.into());
-        let changed = self.save_error() != Some(message.as_str());
+        let raw = message.into();
+        let toast = bounded_message(&format!("Save failed: {raw}"));
+        let error = if raw.trim().is_empty() {
+            "Unknown error".to_owned()
+        } else {
+            toast
+                .strip_prefix("Save failed: ")
+                .unwrap_or(&toast)
+                .to_owned()
+        };
+        let changed = self.save_error() != Some(error.as_str());
         self.save = SaveState::Retrying {
             at: now + SAVE_RETRY,
-            error: message.clone(),
+            error,
         };
         if changed {
-            self.push_error_toast("Save failed: ", message, now);
+            self.push_toast_at(toast, now);
         }
     }
 

@@ -7,6 +7,8 @@
 
 mod support;
 
+use std::error::Error;
+
 use support::TempDir;
 
 use thar_cli::file::{LoadError, LoadedFile, get_read_limits, load_with_limits, read_limits_from};
@@ -88,12 +90,8 @@ fn a_missing_file_that_cannot_be_created_is_a_create_error() {
 
     match load_default(&path) {
         Err(error @ LoadError::Create(_)) => {
-            assert!(
-                error
-                    .to_string()
-                    .starts_with("Cannot create the todo file: "),
-                "{error}"
-            );
+            assert_eq!(error.to_string(), "Cannot create the todo file");
+            assert!(error.source().is_some());
         }
         other => panic!("expected a create error, got {other:?}"),
     }

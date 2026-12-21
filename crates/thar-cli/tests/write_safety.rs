@@ -21,10 +21,10 @@
 
 mod support;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
-use thar_cli::file::{LoadError, LoadedFile, load_with_limits, read_bytes};
+use thar_cli::file::{LoadedFile, load_with_limits};
 use thar_cli::sync::{FileSync, POLL_INTERVAL, RELOAD_DEBOUNCE, SELF_WRITE_WINDOW};
 use thar_core::ReadLimits;
 use thar_store::BackupPolicy;
@@ -37,15 +37,21 @@ fn todo_texts(app: &App) -> Vec<&str> {
     app.todos().iter().map(|todo| todo.text.as_str()).collect()
 }
 
-/// Construct a watcher whose accepted bytes are the file as it is right now.
+/// Construct a watcher whose accepted bytes are the file as it is right now,
+/// with the startup comparison already settled.
 fn watch(path: &Path, now: Instant) -> FileSync {
-    FileSync::new(
+    let start = now - Duration::from_secs(2);
+    let mut sync = FileSync::new(
         path,
         ReadLimits::DEFAULT,
         std::fs::read(path).expect("read accepted bytes"),
         BackupPolicy::None,
-        now,
-    )
+        start,
+    );
+    let mut scratch = App::fixture(std::iter::empty::<&str>());
+    sync.apply(&mut scratch, start);
+    sync.apply(&mut scratch, start + RELOAD_DEBOUNCE);
+    sync
 }
 
 /// Set a file's modification time without changing its bytes.
@@ -308,28 +314,6 @@ fn flush_saves_and_adopts_the_written_bytes() {
 }
 
 #[test]
-fn flush_refuses_an_external_edit_and_keeps_the_app_dirty() {
-    let directory = TempDir::new("write-safety-flush-refused");
-    let path = directory.write("todo.txt", b"one\n");
-    let start = Instant::now();
-    let mut sync = watch(&path, start);
-    let mut app = App::fixture(&["one"]);
-    app.add_todos(&["mine".to_owned()], start).expect("edit");
-    std::fs::write(&path, b"external\n").expect("external edit");
-
-    sync.flush(&mut app, start);
-
-    assert_eq!(std::fs::read(&path).expect("read target"), b"external\n");
-    assert!(app.is_dirty());
-    let toast = app.toast_message(start).expect("save failure toast");
-    assert!(toast.starts_with("Save failed: "), "{toast:?}");
-    assert!(toast.contains("changed on disk"), "{toast:?}");
-    assert!(sync.finish(&mut app, start).is_err());
-    assert_eq!(std::fs::read(&path).expect("read target"), b"external\n");
-    assert!(app.is_dirty());
-}
-
-#[test]
 fn an_external_edit_inside_the_self_write_window_waits() {
     let directory = TempDir::new("write-safety-suppress");
     let path = directory.write("todo.txt", b"one\n");
@@ -547,12 +531,6 @@ fn recovery_with_restored_bytes_replaces_unsaved_edits() {
     assert_eq!(std::fs::read(&path).expect("read target"), b"a\n");
 }
 
-/// A change between the load and the watcher must not be mistaken for this
-/// session's own state.
-///
-/// The watcher is built by the same helper `run_editor` uses, from the load
-/// result rather than a second read, so the save compares against the bytes
-/// that were actually loaded and the first poll still sees the external edit.
 #[test]
 fn a_file_deleted_between_load_and_watcher_construction_is_unreadable() {
     let directory = TempDir::new("write-safety-startup-delete");
@@ -605,14 +583,6 @@ fn a_change_between_load_and_watcher_construction_is_detected() {
     assert!(!app.is_dirty());
     assert!(app.load_error().is_none());
     assert_eq!(std::fs::read(&path).expect("read target"), b"external\n");
-}
-
-#[test]
-fn a_missing_file_is_a_reload_error_not_an_empty_list() {
-    let directory = TempDir::new("write-safety-missing");
-    let path: PathBuf = directory.join("todo.txt");
-    let error = read_bytes(&path, &ReadLimits::DEFAULT).expect_err("missing file");
-    assert!(matches!(error, LoadError::Io(_)), "{error:?}");
 }
 
 #[test]

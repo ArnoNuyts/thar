@@ -162,7 +162,7 @@ as the CP6/CP7-write assets.
 ## Windows paste detection
 
 Windows does not report a bracketed paste as `Event::Paste`: a paste arrives as
-individual key events, so `crates/thar-cli/src/terminal.rs` briefly drains a
+individual key events, so `crates/thar-cli/src/win_input.rs` briefly drains a
 burst of printable presses and coalesces it into one paste. The rule is
 deliberately narrow, and these are its known limits:
 

@@ -14,7 +14,7 @@ unchanged.
 
 | Area         | Change                                                                                                                                                                                                                                                                                     |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Watcher      | New `crates/thar-cli/src/sync.rs` with `FileSync`, `ReloadOutcome` and the poll/debounce/suppression constants. std only (`fs::metadata`, `fs::File`).                                                                                                                                     |
+| Watcher      | New `crates/thar-cli/src/sync.rs` with `FileSync` and the poll/debounce/suppression constants. std only (`fs::metadata`, `fs::File`).                                                                                                                                                      |
 | Event loop   | `terminal::run_tui` owns one `FileSync`, extends the `event::poll` timeout with the watcher deadline, and calls `FileSync::apply` after every event or timeout. The watcher starts from the bytes the initial load parsed, not a second read.                                              |
 | Reload       | Reads the bytes once, lossy-decodes and parses with the startup `ReadLimits`, calls `App::reloaded` (which calls `set_todos`, clearing the undo history), adopts the parsed bytes as the watcher baseline (the save guard's `expected` bytes), and toasts `File reloaded`.                 |
 | Failure      | Sets `app.load_error`, toasts the bounded message, cancels a pending save and blocks further saves until a later reload succeeds.                                                                                                                                                          |
@@ -106,7 +106,7 @@ the action items off screen.
 
 The TypeScript oracle names the case; the Rust test proves it on the real
 filesystem. No test uses a fixed sleep: every watcher assertion passes an
-explicit `Instant` to `FileSync::poll`, and the PTY tests poll the parsed screen.
+explicit `Instant` to `FileSync::apply`, and the PTY tests poll the parsed screen.
 
 | Case                                                                   | Rust evidence                                                                                                                                                        |
 | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -114,12 +114,12 @@ explicit `Instant` to `FileSync::poll`, and the PTY tests poll the parsed screen
 | External edit between load and save: refused, external bytes intact    | `write_safety::an_external_edit_between_load_and_save_is_refused`                                                                                                    |
 | External edit: reloads into the new list                               | `write_safety::an_external_edit_reloads_into_the_new_list`, `pty::cp7_sync::an_external_edit_reloads_and_toasts`                                                     |
 | Reload replaces instead of merging, and quitting writes nothing        | `pty::cp7_sync::an_external_edit_replaces_the_list_instead_of_merging`                                                                                               |
-| Touched-but-unchanged file: one read, `Unchanged`, no reload           | `write_safety::a_touched_but_unchanged_file_is_read_once_and_does_not_reload`                                                                                        |
+| Touched-but-unchanged file: one read, no reload                        | `write_safety::a_touched_but_unchanged_file_is_read_once_and_does_not_reload`                                                                                        |
 | Restoring the original bytes clears recovery                           | `pty::cp7_sync::restoring_the_original_bytes_clears_save_blocked_recovery`                                                                                           |
 | Self-write echo: no reload; an edit inside the window waits            | `write_safety::a_save_does_not_reload_its_own_bytes`, `write_safety::an_external_edit_inside_the_self_write_window_waits`                                            |
 | Failed reload keeps the list, cancels the save, is not retried         | `write_safety::a_failed_reload_keeps_the_list_cancels_the_save_and_is_not_retried`, `pty::cp7_sync::a_failed_reload_blocks_saving_and_a_fix_recovers`                |
 | Recovery clears the blocked state and re-enables writes                | `write_safety::a_later_reload_recovers_the_session_and_re_enables_writes`, same PTY test                                                                             |
-| Missing file is a reload error, not an empty list                      | `write_safety::a_missing_file_is_a_reload_error_not_an_empty_list`                                                                                                   |
+| Missing file is a reload error, not an empty list                      | `write_safety::deleting_an_empty_file_after_startup_is_unreadable`                                                                                                   |
 | Reload uses the reader's lossy UTF-8 decode                            | `write_safety::a_reload_lossily_decodes_invalid_utf8`                                                                                                                |
 | Crash before the rename leaves the old target                          | `write_safety::crash_before_rename_leaves_the_previous_target`                                                                                                       |
 
@@ -187,7 +187,7 @@ the `File reloaded` toast.
   changes again. That keeps a rejected file from toasting in a loop. The
   trade-off is that fixing only the permission bits (which does not change mtime
   or length) is not noticed until the file is written or touched; restoring
-  the exact accepted bytes does recover (the watcher reports `Unchanged`).
+  the exact accepted bytes does recover (the watcher re-reads the accepted bytes).
 - **No OS-level file lock.** `SaveGuard` compares the bytes and then renames;
   a writer that lands between the compare and the rename still loses. It is
   strictly stronger than the Ink app, which does not compare at all, but it is
