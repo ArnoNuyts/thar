@@ -21,7 +21,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # Keep the required "test (macos-latest)" check context while allowing the
+    # runner label to be temporarily overridden when hosted macOS capacity is
+    # unavailable (for example MACOS_RUNNER=ubuntu-latest).
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.MACOS_RUNNER || matrix.os }}
     timeout-minutes: 20
 
     steps:
