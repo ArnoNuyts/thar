@@ -21,9 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-    # Keep the required "test (macos-latest)" check name while using the Intel
-    # image, since the arm64 macOS runner pool is heavily constrained.
-    runs-on: ${{ matrix.os == 'macos-latest' && 'macos-15-intel' || matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
 
     steps:
