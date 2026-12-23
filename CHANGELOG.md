@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-23
+
+### Changed
+
+- Start about 1.3 s faster by loading only the `date-fns` helpers `thar` uses
+  instead of the whole `date-fns` barrel.
+- Update `es-toolkit` to 1.54.0 and refresh development dependencies, including
+  security fixes for `cross-spawn` and `minimatch`.
+
 ## [0.6.2] - 2026-11-15
 
 ### Changed
@@ -66,7 +75,8 @@ First public release.
 - Undo/redo, copy/paste, archive to `done.txt`, and external file watching.
 - npm package for Node.js 22.12 and newer.
 
-[Unreleased]: https://github.com/ArnoNuyts/thar/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/ArnoNuyts/thar/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/ArnoNuyts/thar/releases/tag/v0.6.3
 [0.6.2]: https://github.com/ArnoNuyts/thar/releases/tag/v0.6.2
 [0.6.1]: https://github.com/ArnoNuyts/thar/releases/tag/v0.6.1
 [0.6.0]: https://github.com/ArnoNuyts/thar/releases/tag/v0.6.0
