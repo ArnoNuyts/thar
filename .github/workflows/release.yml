@@ -137,7 +137,8 @@ jobs:
       - name: Publish to npm
         if: steps.check.outputs.skip != 'true'
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # Authenticate with the OIDC trusted publishing configured on npm;
+          # no long-lived npm token is needed.
           DIST_TAG: ${{ steps.release.outputs.dist_tag }}
         run: npm publish --provenance --access public --tag "$DIST_TAG"
 
