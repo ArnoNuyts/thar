@@ -113,5 +113,9 @@ export const writeTodosToFile = async (
     throw new TodoFileTooLargeError(bytes, limits.maxFileBytes);
   }
 
-  await Runtime.writeTextFile(filename, data, writeOptions);
+  await Runtime.writeTextFile(
+    filename,
+    data,
+    writeOptions?.append ? { append: "line" } : writeOptions,
+  );
 };

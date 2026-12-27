@@ -4,6 +4,7 @@ import { watch } from "node:fs";
 import {
   mkdir,
   mkdtemp,
+  open,
   readFile,
   readdir,
   rename,
@@ -38,7 +39,8 @@ export interface FsWatcher extends AsyncIterable<FsEvent> {
 }
 
 export type WriteFileOptions = {
-  append?: boolean;
+  /** "line" starts the appended text on a new line if the file lacks a final LF. */
+  append?: boolean | "line";
   create?: boolean;
   /** Fail with EEXIST instead of overwriting an existing file. */
   exclusive?: boolean;
@@ -265,6 +267,23 @@ const writeTextFile = async (
       mode: options?.mode,
       signal: options?.signal,
     });
+    return;
+  }
+
+  if (options?.append === "line") {
+    const file = await open(target, "a+", options.mode);
+    try {
+      const { size } = await file.stat();
+      let separator = "";
+      if (size > 0) {
+        const last = Buffer.alloc(1);
+        const { bytesRead } = await file.read(last, 0, 1, size - 1);
+        if (bytesRead && last[0] !== 0x0a) separator = "\n";
+      }
+      await file.writeFile(separator + data, { signal: options.signal });
+    } finally {
+      await file.close();
+    }
     return;
   }
 

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep archived todos on separate lines when `done.txt` has no final newline.
+
 ## [0.6.3] - 2026-12-23
 
 ### Changed
