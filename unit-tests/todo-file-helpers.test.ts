@@ -56,6 +56,23 @@ test("readTodosFromFile - parses existing file lines", async () => {
   });
 });
 
+test("writeTodosToFile - keeps archived todos on separate lines", async () => {
+  await withTempDir(async (dir) => {
+    const filename = join(dir, "done.txt");
+    const previous = "x 2026-01-01 First";
+    const next = new Todo("x 2026-01-02 Second");
+
+    for (const ending of ["", "\n", "\r\n"]) {
+      await Runtime.writeTextFile(filename, previous + ending);
+      await writeTodosToFile([next], filename, { append: true });
+
+      expect(await Runtime.readTextFile(filename)).toEqual(
+        `${previous}${ending || "\n"}${next.toString()}\n`,
+      );
+    }
+  });
+});
+
 test("writeTodosToFile - refuses unsafe serialization before touching the file", async () => {
   await withTempDir(async (dir) => {
     const filename = join(dir, "todos.txt");
